@@ -147,16 +147,12 @@ export default function Dashboard() {
                     className="w-full h-11 bg-zinc-900 hover:bg-zinc-800 text-white rounded-lg font-bold flex items-center justify-center gap-2 transition-all shadow-md hover:shadow-lg cursor-pointer"
                   >
                     <span className="material-symbols-outlined">content_copy</span>
-                    複製並貼上
+                    複製
                   </button>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button className="h-10 border border-slate-200 hover:bg-slate-50 rounded-lg text-sm font-bold text-slate-700 flex items-center justify-center gap-1 transition-colors cursor-pointer">
+                  <div className="flex justify-center">
+                    <button className="h-10 px-6 border border-slate-200 hover:bg-slate-50 rounded-lg text-sm font-bold text-slate-700 flex items-center justify-center gap-1 transition-colors cursor-pointer">
                       <span className="material-symbols-outlined text-sm">refresh</span>
                       重試
-                    </button>
-                    <button className="h-10 border border-slate-200 hover:bg-slate-50 rounded-lg text-sm font-bold text-slate-700 flex items-center justify-center gap-1 transition-colors cursor-pointer">
-                      <span className="material-symbols-outlined text-sm">share</span>
-                      分享
                     </button>
                   </div>
                 </div>

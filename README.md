@@ -26,8 +26,8 @@
 ### 環境需求
 
 - Node.js 18+
-- macOS: 需安裝 [SoX](https://formulae.brew.sh/formula/sox)（`brew install sox`）
-- Windows: SoX 已內建於 `vendor/sox-win32/`
+- macOS: SoX 已內建於 DMG 安裝包中（開發環境需 `brew install sox`）
+- Windows: SoX 已內建於安裝包中
 
 ### 安裝與開發
 

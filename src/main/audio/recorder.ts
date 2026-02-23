@@ -52,6 +52,20 @@ export class AudioRecorder {
       }
     }
 
+    // On macOS, check for bundled SoX in app resources
+    if (process.platform === 'darwin' && (command === 'sox' || command === 'rec')) {
+      const bundledDir = app.isPackaged
+        ? join(process.resourcesPath, 'sox')
+        : join(__dirname, '..', '..', '..', 'vendor', 'sox-darwin-arm64')
+      const bundledPath = join(bundledDir, command)
+      if (existsSync(bundledPath)) {
+        this.prependPathEntry(bundledDir)
+        if (this.commandExists(command)) {
+          return command
+        }
+      }
+    }
+
     if (process.platform === 'darwin') {
       const macCandidates = [
         `/opt/homebrew/bin/${command}`,

@@ -29,3 +29,7 @@ extraResources:
     to: sox/
     filter:
       - "**/*"
+  - from: vendor/sox-darwin-arm64/
+    to: sox/
+    filter:
+      - "**/*"

@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased] - 2026-02-24
+
+### Added（新增）
+- macOS DMG 內建 SoX 錄音後端（arm64），使用者不需額外安裝 Homebrew SoX
+- 新增 `vendor/sox-darwin-arm64/` 目錄，包含 SoX binary 及所有 dylib 依賴
+
+### Changed（變更）
+- 更新 electron-builder.yml 加入 macOS SoX extraResources 打包設定
+- 更新 recorder.ts macOS 路徑偵測，優先使用 bundled SoX，fallback 到 Homebrew
+
 ## [Unreleased] - 2026-02-23 15:00
 
 ### Fixed（修正）

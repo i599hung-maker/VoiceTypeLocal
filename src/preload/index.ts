@@ -1,0 +1,74 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import { IPC } from '../shared/types'
+
+const api = {
+  platform: process.platform,
+
+  // Settings
+  getSettings: () => ipcRenderer.invoke(IPC.GET_SETTINGS),
+  setSetting: (key: string, value: unknown) => ipcRenderer.invoke(IPC.SET_SETTING, key, value),
+
+  // Dictionary
+  getDictionary: () => ipcRenderer.invoke(IPC.GET_DICTIONARY),
+  addDictEntry: (term: string, pronunciation: string, note: string) =>
+    ipcRenderer.invoke(IPC.ADD_DICT_ENTRY, term, pronunciation, note),
+  updateDictEntry: (entry: unknown) => ipcRenderer.invoke(IPC.UPDATE_DICT_ENTRY, entry),
+  deleteDictEntry: (id: string) => ipcRenderer.invoke(IPC.DELETE_DICT_ENTRY, id),
+
+  // History
+  getHistory: () => ipcRenderer.invoke(IPC.GET_HISTORY),
+  deleteHistory: (id: string) => ipcRenderer.invoke(IPC.DELETE_HISTORY, id),
+  clearHistory: () => ipcRenderer.invoke(IPC.CLEAR_HISTORY),
+  getAudioData: (audioFileName: string): Promise<ArrayBuffer> => ipcRenderer.invoke(IPC.GET_AUDIO_DATA, audioFileName),
+
+  // Recording
+  startRecording: () => ipcRenderer.invoke(IPC.START_RECORDING),
+  stopRecording: () => ipcRenderer.invoke(IPC.STOP_RECORDING),
+  cancelRecording: () => ipcRenderer.invoke(IPC.CANCEL_RECORDING),
+
+  // Model
+  getModelStatus: () => ipcRenderer.invoke(IPC.MODEL_STATUS),
+  downloadModel: () => ipcRenderer.invoke(IPC.MODEL_DOWNLOAD),
+
+  // API test
+  testGemini: (apiKey: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke(IPC.TEST_GEMINI, apiKey),
+  testOpenai: (apiKey: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke(IPC.TEST_OPENAI, apiKey),
+
+  // App
+  getAppInfo: () => ipcRenderer.invoke(IPC.GET_APP_INFO),
+
+  // Overlay interaction
+  overlayMouseEnter: () => ipcRenderer.send(IPC.OVERLAY_MOUSE_ENTER),
+  overlayMouseLeave: () => ipcRenderer.send(IPC.OVERLAY_MOUSE_LEAVE),
+
+  // Events from main process
+  onTranscriptionResult: (callback: (result: unknown) => void) => {
+    const listener = (_event: unknown, result: unknown) => callback(result)
+    ipcRenderer.on(IPC.TRANSCRIPTION_RESULT, listener)
+    return () => ipcRenderer.removeListener(IPC.TRANSCRIPTION_RESULT, listener)
+  },
+  onTranscriptionError: (callback: (error: string) => void) => {
+    const listener = (_event: unknown, error: string) => callback(error)
+    ipcRenderer.on(IPC.TRANSCRIPTION_ERROR, listener)
+    return () => ipcRenderer.removeListener(IPC.TRANSCRIPTION_ERROR, listener)
+  },
+  onRecordingStatus: (callback: (status: string) => void) => {
+    const listener = (_event: unknown, status: string) => callback(status)
+    ipcRenderer.on(IPC.RECORDING_STATUS, listener)
+    return () => ipcRenderer.removeListener(IPC.RECORDING_STATUS, listener)
+  },
+  onModelProgress: (callback: (progress: number) => void) => {
+    const listener = (_event: unknown, progress: number) => callback(progress)
+    ipcRenderer.on(IPC.MODEL_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(IPC.MODEL_PROGRESS, listener)
+  },
+  onAudioLevel: (callback: (level: number) => void) => {
+    const listener = (_event: unknown, level: number) => callback(level)
+    ipcRenderer.on(IPC.AUDIO_LEVEL, listener)
+    return () => ipcRenderer.removeListener(IPC.AUDIO_LEVEL, listener)
+  }
+}
+
+contextBridge.exposeInMainWorld('api', api)
+
+export type ElectronAPI = typeof api

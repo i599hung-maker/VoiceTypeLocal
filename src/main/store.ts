@@ -1,0 +1,158 @@
+import Store from 'electron-store'
+import { app } from 'electron'
+import { join } from 'path'
+import { existsSync, mkdirSync, unlinkSync } from 'fs'
+import { writeFile, readFile } from 'fs/promises'
+import { randomUUID } from 'crypto'
+import type { AppSettingsData, DictionaryEntry, TranscriptionRecord } from '../shared/types'
+import { DEFAULT_SETTINGS } from '../shared/types'
+
+interface StoreSchema {
+  settings: AppSettingsData
+  dictionary: DictionaryEntry[]
+  history: TranscriptionRecord[]
+}
+
+export class StoreManager {
+  private store: Store<StoreSchema>
+
+  constructor(opts?: { isTest?: boolean }) {
+    this.store = new Store<StoreSchema>({
+      name: opts?.isTest ? `voicetypepro-test-${Date.now()}` : 'voicetypepro',
+      defaults: {
+        settings: { ...DEFAULT_SETTINGS },
+        dictionary: [],
+        history: []
+      },
+      ...(opts?.isTest ? { cwd: '/tmp' } : {})
+    })
+  }
+
+  // --- Audio directory ---
+
+  getAudioDir(): string {
+    const dir = join(app.getPath('userData'), 'audio')
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  getAudioFilePath(audioFileName: string): string {
+    return join(this.getAudioDir(), audioFileName)
+  }
+
+  async readAudioFile(audioFileName: string): Promise<Buffer> {
+    return readFile(this.getAudioFilePath(audioFileName))
+  }
+
+  private deleteAudioFile(audioFileName: string | null | undefined): void {
+    if (!audioFileName) return
+    try {
+      const filePath = join(this.getAudioDir(), audioFileName)
+      if (existsSync(filePath)) unlinkSync(filePath)
+    } catch { /* ignore cleanup errors */ }
+  }
+
+  // --- Settings ---
+
+  getSettings(): AppSettingsData {
+    const current = this.store.get('settings')
+    const merged: AppSettingsData = { ...DEFAULT_SETTINGS, ...current }
+    this.store.set('settings', merged)
+    return merged
+  }
+
+  setSetting<K extends keyof AppSettingsData>(key: K, value: AppSettingsData[K]): void {
+    this.store.set(`settings.${key}`, value)
+  }
+
+  // --- Dictionary ---
+
+  getDictionary(): DictionaryEntry[] {
+    return this.store.get('dictionary')
+  }
+
+  addDictEntry(term: string, pronunciation: string, note: string): DictionaryEntry {
+    const entry: DictionaryEntry = { id: randomUUID(), term, pronunciation, note }
+    const dict = this.getDictionary()
+    dict.push(entry)
+    this.store.set('dictionary', dict)
+    return entry
+  }
+
+  updateDictEntry(updated: DictionaryEntry): void {
+    const dict = this.getDictionary()
+    const idx = dict.findIndex(e => e.id === updated.id)
+    if (idx >= 0) {
+      dict[idx] = updated
+      this.store.set('dictionary', dict)
+    }
+  }
+
+  deleteDictEntry(id: string): void {
+    const dict = this.getDictionary().filter(e => e.id !== id)
+    this.store.set('dictionary', dict)
+  }
+
+  // --- History ---
+
+  getHistory(): TranscriptionRecord[] {
+    return this.store.get('history')
+  }
+
+  async addHistory(
+    rawText: string,
+    correctedText: string,
+    durationSeconds: number,
+    wavBuffer: Buffer | null,
+    whisperModel: string
+  ): Promise<TranscriptionRecord> {
+    const id = randomUUID()
+    let audioFileName: string | null = null
+
+    if (wavBuffer) {
+      audioFileName = `${id}.wav`
+      await writeFile(this.getAudioFilePath(audioFileName), wavBuffer)
+    }
+
+    const record: TranscriptionRecord = {
+      id,
+      rawText,
+      correctedText,
+      timestamp: new Date().toISOString(),
+      durationSeconds,
+      audioFileName,
+      whisperModel
+    }
+
+    const history = this.getHistory()
+    history.unshift(record)
+
+    // Delete audio files for records that will be truncated
+    if (history.length > 200) {
+      for (let i = 200; i < history.length; i++) {
+        this.deleteAudioFile(history[i].audioFileName)
+      }
+      history.length = 200
+    }
+
+    this.store.set('history', history)
+    return record
+  }
+
+  deleteHistory(id: string): void {
+    const history = this.getHistory()
+    const record = history.find(r => r.id === id)
+    if (record) {
+      this.deleteAudioFile(record.audioFileName)
+    }
+    this.store.set('history', history.filter(r => r.id !== id))
+  }
+
+  clearHistory(): void {
+    const history = this.getHistory()
+    for (const record of history) {
+      this.deleteAudioFile(record.audioFileName)
+    }
+    this.store.set('history', [])
+  }
+}

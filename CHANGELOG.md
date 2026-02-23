@@ -1,0 +1,66 @@
+# Changelog
+
+## [Unreleased] - 2026-02-23 15:00
+
+### Fixed（修正）
+- 修正 Windows 找不到 SoX 錄音後端問題，自動偵測 bundled SoX
+- 修正 Windows PATH 分隔符錯誤（`;` vs `:`）
+
+### Changed（變更）
+- 更新 electron-builder.yml 加入 Windows SoX extraResources 打包設定
+- 新增 `vendor/sox-win32/` 目錄供放置 Windows 版 SoX 執行檔
+
+## [Unreleased] - 2026-02-22 19:20
+
+### Changed（變更）
+- 優化 macOS 打包流程，改用 hdiutil 直接產生 DMG，跳過 electron-builder 簽章
+- 新增 macOS icon.icns 與 tray template icon，修正 tray icon 顯示
+- 將 electron 與 electron-builder 移至 devDependencies
+- Dashboard 快捷鍵提示改為動態讀取設定中的 triggerHotkey
+- 確保 macOS Dock icon 顯示
+
+### Removed（移除）
+- 移除 header 通知鈴與使用者頭像（簡化 UI）
+- 移除 Sidebar 剩餘配額區塊（尚未實作功能）
+- 移除已過時的 RUNTIME-ISSUE.md 文件
+
+## [Unreleased] - 2026-02-22 00:28
+
+### Added（新增）
+- 完整 Electron 跨平台架構，從 Swift 原生遷移至 Electron + React + TypeScript
+- Dashboard 主頁：大型麥克風按鈕、即時轉錄結果、統計數據顯示
+- Settings 設定頁：4 分頁（一般、ASR、LLM 校正、快捷鍵）
+- History 歷史紀錄頁：搜尋、分頁、原始/校正文字對照
+- PersonalDictionary 個人詞典頁：新增/刪除詞彙，支援發音提示
+- StatusOverlay 浮動狀態列：無邊框透明視窗 + 即時音波視覺化
+- Sidebar 導航列：頁面切換與配額顯示
+- AudioRecorder 錄音模組：跨平台錄音（sox/rec/arecord）+ 自動重取樣
+- WhisperManager 轉錄模組：模型自動發現、載入與轉錄
+- Gemini LLM 校正：模組化校正系統（標點、贅詞、自我修正、格式化、詞典注入）
+- Paster 自動貼上：nut-js 鍵盤模擬 + macOS 輔助使用權限檢查
+- IPC 通訊層：20+ 通道處理錄音、轉錄、設定、詞典、歷史等
+- Electron 運行環境安全檢查（ELECTRON_RUN_AS_NODE 防護）
+- Vitest 測試框架：48 個單元測試全通過
+- electron-vite-safe.cjs 安全啟動腳本
+- externals.d.ts 外部模組型別宣告
+
+### Changed（變更）
+- 遷移至 Tailwind CSS v4 + PostCSS（.js → .cjs 格式）
+- electron.vite.config.ts 更新建置設定
+- package.json 更新依賴與腳本
+
+### Removed（移除）
+- 移除 SilenceDetector 靜音偵測模組（簡化錄音流程）
+- 移除舊版 postcss.config.js 與 tailwind.config.js
+
+## [Legacy] - 2026-02-21 02:45
+
+### Changed（變更）
+- 升級 Gemini 模型至 2.5 Flash
+- API Key 欄位改為 TextField，修正無法貼上的問題
+- 改善自我修正 prompt，避免截斷改口後的內容
+- 停用 App Sandbox 以確保全域快捷鍵正常運作
+- 輔助使用權限提示改為自動偵測授權，無需重啟
+- 快捷鍵錄製支援 global monitor，可在其他 App 中錄製
+- 錄音完成後自動切回先前使用的 App 再貼上
+- 快捷鍵支援 🌐 (Fn) 修飾鍵

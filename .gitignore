@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+*.swp
+*~
+
+# IDE
+.vscode/
+.idea/
+
+# Electron / Node
+node_modules/
+out/
+dist/
+models/
+*.ggml
+
+# Worktrees
+.worktrees/

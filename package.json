@@ -1,0 +1,51 @@
+{
+  "name": "voicetypepro",
+  "version": "1.0.0",
+  "description": "VoiceTypePro - 語音輸入助手",
+  "main": "out/main/index.cjs",
+  "scripts": {
+    "dev": "node scripts/electron-vite-safe.cjs dev",
+    "build": "electron-vite build",
+    "preview": "node scripts/electron-vite-safe.cjs preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "pack:mac": "electron-vite build && electron-builder --mac --dir && hdiutil create -volname VoiceTypePro -srcfolder dist/mac-arm64/VoiceTypePro.app -ov -format UDZO dist/VoiceTypePro-1.0.0-arm64.dmg",
+    "pack:win": "electron-vite build && electron-builder --win"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/i599hung-maker/VoiceTypePro.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/i599hung-maker/VoiceTypePro/issues"
+  },
+  "homepage": "https://github.com/i599hung-maker/VoiceTypePro#readme",
+  "dependencies": {
+    "@nut-tree-fork/nut-js": "^4.2.6",
+    "electron-store": "^8.2.0",
+    "electron-vite": "^5.0.0",
+    "node-record-lpcm16": "^1.0.1",
+    "opencc-js": "^1.0.5",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "whisper-node": "^1.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.2.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.4",
+    "autoprefixer": "^10.4.24",
+    "electron": "^40.6.0",
+    "electron-builder": "^26.8.1",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^4.2.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.1",
+    "vitest": "^4.0.18"
+  }
+}

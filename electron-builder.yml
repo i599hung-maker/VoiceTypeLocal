@@ -1,0 +1,31 @@
+appId: com.voicetypepro.app
+productName: VoiceTypePro
+directories:
+  output: dist
+mac:
+  target: dmg
+  category: public.app-category.productivity
+  icon: resources/icon.icns
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+dmg:
+  writeUpdateInfo: false
+  sign: false
+win:
+  target: nsis
+  icon: resources/icon.ico
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+files:
+  - out/**/*
+  - resources/**/*
+extraResources:
+  - from: models/
+    to: models/
+    filter:
+      - "**/*"
+  - from: vendor/sox-win32/
+    to: sox/
+    filter:
+      - "**/*"

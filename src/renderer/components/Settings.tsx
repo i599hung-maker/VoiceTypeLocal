@@ -1,12 +1,93 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSettings } from '../hooks/useIPC'
 import { useToast } from './Toast'
-import type { WhisperModelName, AsrBackend } from '../../shared/types'
+import type {
+  WhisperModelName,
+  AsrBackend,
+  WhisperServerIdleTimeoutMinutes,
+  WhisperComputeType,
+  WhisperModelStatus,
+  WhisperModelStatusItem
+} from '../../shared/types'
+import { WHISPER_MODELS } from '../../shared/whisper-models'
 
-type Tab = 'general' | 'asr' | 'llm' | 'hotkey'
+type Tab = 'general' | 'asr' | 'llm' | 'models' | 'hotkey'
+
+const WHISPER_MODEL_NAME_SET = new Set<WhisperModelName>(WHISPER_MODELS.map(model => model.name))
+
+function isWhisperModelName(value: unknown): value is WhisperModelName {
+  return typeof value === 'string' && WHISPER_MODEL_NAME_SET.has(value as WhisperModelName)
+}
+
+function buildFallbackModelStatus(selectedModel: WhisperModelName): WhisperModelStatus {
+  const models: WhisperModelStatusItem[] = WHISPER_MODELS.map(model => ({
+    name: model.name,
+    downloaded: false,
+    fileName: model.fileName,
+    bytes: null
+  }))
+  return {
+    selectedModel,
+    selectedModelDownloaded: false,
+    modelDirectory: '',
+    models
+  }
+}
+
+function normalizeModelStatus(raw: unknown, selectedModel: WhisperModelName): WhisperModelStatus {
+  const fallback = buildFallbackModelStatus(selectedModel)
+  if (!raw || typeof raw !== 'object') return fallback
+  const value = raw as Record<string, unknown>
+  const normalizedSelectedModel = isWhisperModelName(value.selectedModel)
+    ? value.selectedModel
+    : selectedModel
+  const map = new Map<WhisperModelName, WhisperModelStatusItem>(
+    fallback.models.map(model => [model.name, model])
+  )
+
+  if (Array.isArray(value.models)) {
+    for (const model of value.models) {
+      if (!model || typeof model !== 'object') continue
+      const item = model as Record<string, unknown>
+      if (!isWhisperModelName(item.name)) continue
+      const fallbackItem = map.get(item.name)
+      if (!fallbackItem) continue
+      map.set(item.name, {
+        name: item.name,
+        downloaded: typeof item.downloaded === 'boolean' ? item.downloaded : fallbackItem.downloaded,
+        fileName: typeof item.fileName === 'string' ? item.fileName : fallbackItem.fileName,
+        bytes: typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes >= 0
+          ? item.bytes
+          : null
+      })
+    }
+  }
+
+  // Backward compatibility with old status payload shape.
+  if (typeof value.downloaded === 'boolean') {
+    const selectedItem = map.get(normalizedSelectedModel)
+    if (selectedItem) {
+      map.set(normalizedSelectedModel, { ...selectedItem, downloaded: value.downloaded })
+    }
+  }
+
+  const models = WHISPER_MODELS.map(model => map.get(model.name) ?? {
+    name: model.name,
+    downloaded: false,
+    fileName: model.fileName,
+    bytes: null
+  })
+
+  return {
+    selectedModel: normalizedSelectedModel,
+    selectedModelDownloaded: Boolean(models.find(model => model.name === normalizedSelectedModel)?.downloaded),
+    modelDirectory: typeof value.modelDirectory === 'string' ? value.modelDirectory : '',
+    models
+  }
+}
 
 export default function Settings() {
-  const { settings, updateSetting } = useSettings()
+  const { settings, updateSetting, reload } = useSettings()
   const { toast } = useToast()
   const [tab, setTab] = useState<Tab>('llm')
   const [showApiKey, setShowApiKey] = useState(false)
@@ -14,8 +95,13 @@ export default function Settings() {
   const [testingOpenai, setTestingOpenai] = useState(false)
   const [geminiStatus, setGeminiStatus] = useState<'idle' | 'ok' | 'error'>('idle')
   const [openaiStatus, setOpenaiStatus] = useState<'idle' | 'ok' | 'error'>('idle')
+  const [modelStatus, setModelStatus] = useState<WhisperModelStatus | null>(null)
+  const [modelActionTarget, setModelActionTarget] = useState<WhisperModelName | null>(null)
+  const [modelActionType, setModelActionType] = useState<'download' | 'delete' | null>(null)
+  const [modelProgressByName, setModelProgressByName] = useState<Partial<Record<WhisperModelName, number>>>({})
 
   const handleTestGemini = async () => {
+    if (!settings) return
     if (!settings.geminiApiKey) { toast('請先填入 Gemini API 金鑰', 'error'); return }
     setTestingGemini(true)
     try {
@@ -27,6 +113,7 @@ export default function Settings() {
   }
 
   const handleTestOpenai = async () => {
+    if (!settings) return
     if (!settings.openaiApiKey) { toast('請先填入 OpenAI API 金鑰', 'error'); return }
     setTestingOpenai(true)
     try {
@@ -37,6 +124,108 @@ export default function Settings() {
     setTestingOpenai(false)
   }
 
+  useEffect(() => {
+    if (!settings) return
+    let mounted = true
+    window.api.getModelStatus()
+      .then(status => {
+        if (!mounted) return
+        setModelStatus(normalizeModelStatus(status, settings.whisperModel))
+      })
+      .catch(error => {
+        console.error(error)
+        setModelStatus(buildFallbackModelStatus(settings.whisperModel))
+      })
+
+    return () => {
+      mounted = false
+    }
+  }, [settings?.customModelFolder])
+
+  useEffect(() => {
+    const unsubscribe = window.api.onModelProgress((payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return
+      const model = (payload as Record<string, unknown>).model
+      const progress = (payload as Record<string, unknown>).progress
+      if (!isWhisperModelName(model)) return
+      if (typeof progress !== 'number' || !Number.isFinite(progress)) return
+      setModelProgressByName(prev => ({ ...prev, [model]: progress }))
+    })
+    return () => {
+      unsubscribe()
+    }
+  }, [])
+
+  const handleRefreshModels = async () => {
+    try {
+      setModelStatus(normalizeModelStatus(await window.api.getModelStatus(), settings?.whisperModel ?? 'small'))
+    } catch (error) {
+      toast(`讀取模型狀態失敗：${String(error)}`, 'error')
+    }
+  }
+
+  const handleDownloadModel = async (model: WhisperModelName) => {
+    setModelActionTarget(model)
+    setModelActionType('download')
+    setModelProgressByName(prev => ({ ...prev, [model]: 0 }))
+    try {
+      const nextStatus = await window.api.downloadModel(model)
+      setModelStatus(normalizeModelStatus(nextStatus, settings?.whisperModel ?? model))
+      await reload()
+      toast(`${WHISPER_MODELS.find(item => item.name === model)?.label ?? model} 模型下載完成`, 'success')
+    } catch (error) {
+      toast(`模型下載失敗：${String(error)}`, 'error')
+    } finally {
+      setModelActionTarget(null)
+      setModelActionType(null)
+      setModelProgressByName(prev => ({ ...prev, [model]: undefined }))
+    }
+  }
+
+  const handleDeleteModel = async (model: WhisperModelName) => {
+    setModelActionTarget(model)
+    setModelActionType('delete')
+    try {
+      const nextStatus = await window.api.deleteModel(model)
+      setModelStatus(normalizeModelStatus(nextStatus, settings?.whisperModel ?? model))
+      await reload()
+      toast(`${WHISPER_MODELS.find(item => item.name === model)?.label ?? model} 已刪除`, 'success')
+    } catch (error) {
+      toast(`刪除模型失敗：${String(error)}`, 'error')
+    } finally {
+      setModelActionTarget(null)
+      setModelActionType(null)
+    }
+  }
+
+  const tabs: { id: Tab; label: string; icon: string }[] = [
+    { id: 'general', label: '一般', icon: 'settings' },
+    { id: 'asr', label: '語音辨識', icon: 'mic' },
+    { id: 'llm', label: 'LLM 修正', icon: 'psychology' },
+    { id: 'models', label: '模型管理', icon: 'download' },
+    { id: 'hotkey', label: '快速鍵', icon: 'keyboard' }
+  ]
+
+  const modelStatusByName = useMemo(
+    () => new Map((modelStatus?.models ?? []).map(model => [model.name, model])),
+    [modelStatus]
+  )
+  const downloadedModels = useMemo(
+    () => WHISPER_MODELS.filter(model => modelStatusByName.get(model.name)?.downloaded),
+    [modelStatusByName]
+  )
+  const selectedDownloadedModel = settings ? downloadedModels.find(model => model.name === settings.whisperModel) : undefined
+  const selectedModelValue = selectedDownloadedModel?.name ?? ''
+  const isModelActionPending = modelActionTarget !== null
+
+  useEffect(() => {
+    if (downloadedModels.length === 0) return
+    if (selectedDownloadedModel) return
+    void updateSetting('whisperModel', downloadedModels[0].name).catch(error => {
+      console.error(error)
+    })
+  }, [downloadedModels, selectedDownloadedModel, updateSetting])
+
   if (!settings) return (
     <div className="flex items-center justify-center h-full">
       <div className="flex items-center gap-3 text-slate-400">
@@ -46,19 +235,20 @@ export default function Settings() {
     </div>
   )
 
-  const tabs: { id: Tab; label: string; icon: string }[] = [
-    { id: 'general', label: '一般', icon: 'settings' },
-    { id: 'asr', label: '語音辨識', icon: 'mic' },
-    { id: 'llm', label: 'LLM 修正', icon: 'psychology' },
-    { id: 'hotkey', label: '快速鍵', icon: 'keyboard' }
+  const whisperServerIdleOptions: { value: WhisperServerIdleTimeoutMinutes; label: string }[] = [
+    { value: 15, label: '15 分鐘' },
+    { value: 30, label: '30 分鐘' },
+    { value: 60, label: '1 小時' },
+    { value: 120, label: '2 小時' },
+    { value: 180, label: '3 小時' }
   ]
 
-  const whisperModels: { value: WhisperModelName; label: string; hint: string }[] = [
-    { value: 'base', label: 'Base', hint: '較快、準確度一般' },
-    { value: 'small', label: 'Small', hint: '中文推薦，準確度/速度平衡' },
-    { value: 'medium', label: 'Medium', hint: '較慢但準確度更高' },
-    { value: 'large-v3-turbo', label: 'Large V3 Turbo', hint: '最高準確度，速度接近 Medium' }
-  ]
+  const formatModelSize = (bytes: number | null): string => {
+    if (!bytes || bytes <= 0) return '-'
+    const megabytes = bytes / (1024 * 1024)
+    if (megabytes >= 1024) return `${(megabytes / 1024).toFixed(2)} GB`
+    return `${megabytes.toFixed(1)} MB`
+  }
 
   return (
     <div className="flex-1 max-w-[1000px] mx-auto w-full px-6 py-10">
@@ -113,7 +303,7 @@ export default function Settings() {
           <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
             <label className="text-sm font-semibold text-slate-700 mb-3 block">語音辨識引擎</label>
             <div className="flex bg-slate-100 p-1 rounded-lg w-full max-w-md border border-slate-200">
-              {(['local', 'openai'] as const).map(backend => (
+              {(['local', 'openai', 'gemini'] as const).map(backend => (
                 <button
                   key={backend}
                   onClick={() => updateSetting('asrBackend', backend as AsrBackend)}
@@ -123,7 +313,7 @@ export default function Settings() {
                       : 'text-slate-500 hover:text-slate-700'
                   }`}
                 >
-                  {{ local: '本地 Whisper', openai: 'OpenAI API' }[backend]}
+                  {{ local: '本地 Whisper', openai: 'OpenAI API', gemini: 'Gemini Flash API' }[backend]}
                 </button>
               ))}
             </div>
@@ -134,31 +324,73 @@ export default function Settings() {
 
           {/* Local Whisper settings */}
           {settings.asrBackend === 'local' && (
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex flex-col gap-2 mb-4">
-                <label className="text-sm font-semibold text-slate-700">Whisper 模型</label>
-                <select
-                  value={settings.whisperModel}
-                  onChange={e => updateSetting('whisperModel', e.target.value as WhisperModelName)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-                >
-                  {whisperModels.map(model => (
-                    <option key={model.value} value={model.value}>
-                      {model.label} - {model.hint}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex flex-col gap-2">
-                <label className="text-sm font-semibold text-slate-700">自訂模型資料夾</label>
-                <input
-                  type="text"
-                  value={settings.customModelFolder}
-                  onChange={e => updateSetting('customModelFolder', e.target.value)}
-                  placeholder="留空使用預設路徑"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+                <div className="flex flex-col gap-2">
+                  <label className="text-sm font-semibold text-slate-700">Whisper 模型（僅已下載）</label>
+                  <select
+                    value={selectedModelValue}
+                    disabled={downloadedModels.length === 0}
+                    onChange={e => updateSetting('whisperModel', e.target.value as WhisperModelName)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
+                  >
+                    {downloadedModels.length === 0 && (
+                      <option value="">尚未下載任何模型，請先到下方下載</option>
+                    )}
+                    {downloadedModels.map(model => (
+                      <option key={model.name} value={model.name}>
+                        {model.label} - {model.hint}
+                      </option>
+                    ))}
+                  </select>
+                  {modelStatus && !modelStatus.selectedModelDownloaded && (
+                    <p className="text-xs text-amber-600">目前選擇模型不在已下載清單，請先下載或改選。</p>
+                  )}
+                </div>
+                <ToggleCard
+                  icon="dns"
+                  label="使用 Whisper Server"
+                  description="保持模型常駐記憶體，提升連續使用速度"
+                  checked={settings.useWhisperServer}
+                  onChange={v => updateSetting('useWhisperServer', v)}
                 />
+                <ToggleCard
+                  icon="bolt"
+                  label="CUDA GPU 加速"
+                  description="使用 NVIDIA 顯示卡加速推論，速度可提升 3～10 倍"
+                  checked={settings.whisperComputeType === 'cuda'}
+                  onChange={v => updateSetting('whisperComputeType', v ? 'cuda' : 'cpu')}
+                />
+                <p className="text-[11px] text-slate-400 -mt-2 ml-1">
+                  僅限 Windows + NVIDIA GPU（GTX 1060 以上）+ CUDA Toolkit。不支援時會自動退回 CPU。
+                </p>
+                <ToggleCard
+                  icon="bedtime"
+                  label="閒置自動待機"
+                  description="長時間未使用時，自動關閉 Server 降低系統負擔"
+                  checked={settings.whisperServerAutoStandby}
+                  onChange={v => updateSetting('whisperServerAutoStandby', v)}
+                />
+                <div className="flex flex-col gap-2">
+                  <label className="text-sm font-semibold text-slate-700">閒置待機時間</label>
+                  <select
+                    value={settings.whisperServerIdleTimeoutMinutes}
+                    disabled={!settings.whisperServerAutoStandby}
+                    onChange={e => updateSetting(
+                      'whisperServerIdleTimeoutMinutes',
+                      Number(e.target.value) as WhisperServerIdleTimeoutMinutes
+                    )}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
+                  >
+                    {whisperServerIdleOptions.map(option => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+
             </div>
           )}
 
@@ -200,6 +432,48 @@ export default function Settings() {
               </div>
               <p className="text-xs text-slate-400">
                 使用 OpenAI Whisper API (whisper-1) 進行雲端語音辨識，需要網路連線。
+              </p>
+            </div>
+          )}
+
+          {/* Gemini API settings */}
+          {settings.asrBackend === 'gemini' && (
+            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <label className="text-sm font-semibold text-slate-700">Gemini API 金鑰</label>
+                  {!!settings.geminiApiKey && (
+                    <span className="bg-emerald-50 text-emerald-600 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-emerald-200 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                      已設定
+                    </span>
+                  )}
+                  {!settings.geminiApiKey && (
+                    <span className="bg-amber-50 text-amber-700 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-amber-200 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                      未設定
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="password"
+                    value={settings.geminiApiKey}
+                    onChange={e => updateSetting('geminiApiKey', e.target.value)}
+                    placeholder="AIza..."
+                    className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+                  />
+                  <button
+                    onClick={handleTestGemini}
+                    disabled={testingGemini}
+                    className="px-5 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    {testingGemini ? '測試中...' : '測試連線'}
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs text-slate-400">
+                會將音訊送至 Gemini Flash API 進行語音轉文字，並沿用同一把 Gemini 金鑰。
               </p>
             </div>
           )}
@@ -346,6 +620,105 @@ export default function Settings() {
                   <p className="text-xs text-slate-400">此功能尚在規劃中，敬請期待</p>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'models' && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-4">
+              <div>
+                <h3 className="text-slate-900 text-lg font-bold">Whisper 模型</h3>
+                <p className="text-xs text-slate-500 break-all">
+                  目錄：{modelStatus?.modelDirectory ?? '(讀取中...)'}
+                </p>
+              </div>
+              <button
+                onClick={handleRefreshModels}
+                disabled={isModelActionPending}
+                className="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                重新整理
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 mb-3">
+              只需保留適合自己的模型即可，不需要的模型可以刪除以節省磁碟空間。
+            </p>
+
+            <div className="space-y-3">
+              {WHISPER_MODELS.map(model => {
+                const status = modelStatusByName.get(model.name)
+                const downloading = modelActionType === 'download' && modelActionTarget === model.name
+                const deleting = modelActionType === 'delete' && modelActionTarget === model.name
+                const downloaded = Boolean(status?.downloaded)
+                const progress = modelProgressByName[model.name] ?? 0
+
+                const estimatedSize = model.sizeMB >= 1024
+                  ? `~${(model.sizeMB / 1024).toFixed(1)} GB`
+                  : `~${model.sizeMB} MB`
+
+                return (
+                  <div key={model.name} className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="font-bold text-slate-900">{model.label}</p>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-slate-200 text-slate-600">
+                            {downloaded ? formatModelSize(status?.bytes ?? null) : estimatedSize}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">{model.hint}</p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          <span className="material-symbols-outlined text-[13px] align-middle mr-0.5">person</span>
+                          {model.recommendFor}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">{model.fileName}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border ${
+                          downloaded
+                            ? 'bg-emerald-50 text-emerald-600 border-emerald-200'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}>
+                          {downloaded ? '已下載' : '未下載'}
+                        </span>
+                        {!downloaded && (
+                          <button
+                            onClick={() => handleDownloadModel(model.name)}
+                            disabled={isModelActionPending}
+                            className="px-4 py-2 bg-primary text-white font-bold rounded-lg hover:brightness-110 transition-all text-sm cursor-pointer disabled:opacity-50"
+                          >
+                            {downloading ? '下載中...' : '下載'}
+                          </button>
+                        )}
+                        {downloaded && (
+                          <button
+                            onClick={() => handleDeleteModel(model.name)}
+                            disabled={isModelActionPending}
+                            className="px-4 py-2 bg-red-50 text-red-600 font-bold rounded-lg hover:bg-red-100 transition-colors text-sm border border-red-200 cursor-pointer disabled:opacity-50"
+                          >
+                            {deleting ? '刪除中...' : '刪除'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {downloading && (
+                      <div className="mt-3">
+                        <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-primary transition-all"
+                            style={{ width: `${Math.max(0, Math.min(100, progress))}%` }}
+                          ></div>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-1">{Math.round(progress)}%</p>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </div>
         </div>

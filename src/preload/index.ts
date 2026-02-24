@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/types'
+import type { WhisperModelName, WhisperModelProgress, WhisperModelStatus } from '../shared/types'
 
 const api = {
   platform: process.platform,
@@ -27,8 +28,9 @@ const api = {
   cancelRecording: () => ipcRenderer.invoke(IPC.CANCEL_RECORDING),
 
   // Model
-  getModelStatus: () => ipcRenderer.invoke(IPC.MODEL_STATUS),
-  downloadModel: () => ipcRenderer.invoke(IPC.MODEL_DOWNLOAD),
+  getModelStatus: (): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_STATUS),
+  downloadModel: (model: WhisperModelName): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_DOWNLOAD, model),
+  deleteModel: (model: WhisperModelName): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_DELETE, model),
 
   // API test
   testGemini: (apiKey: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke(IPC.TEST_GEMINI, apiKey),
@@ -57,8 +59,8 @@ const api = {
     ipcRenderer.on(IPC.RECORDING_STATUS, listener)
     return () => ipcRenderer.removeListener(IPC.RECORDING_STATUS, listener)
   },
-  onModelProgress: (callback: (progress: number) => void) => {
-    const listener = (_event: unknown, progress: number) => callback(progress)
+  onModelProgress: (callback: (progress: WhisperModelProgress) => void) => {
+    const listener = (_event: unknown, progress: WhisperModelProgress) => callback(progress)
     ipcRenderer.on(IPC.MODEL_PROGRESS, listener)
     return () => ipcRenderer.removeListener(IPC.MODEL_PROGRESS, listener)
   },

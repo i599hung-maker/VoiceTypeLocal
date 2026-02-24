@@ -4,6 +4,7 @@ import { join } from 'path'
 import { StoreManager } from './store'
 import { ShortcutManager } from './shortcuts'
 import { WhisperManager } from './transcription/whisper'
+import { WhisperServerManager } from './transcription/whisper-server'
 import { registerIpcHandlers } from './ipc'
 import { IPC } from '../shared/types'
 
@@ -29,6 +30,7 @@ const store = new StoreManager()
 const shortcutManager = new ShortcutManager()
 const cancelShortcutManager = new ShortcutManager()
 const whisperManager = new WhisperManager()
+const whisperServerManager = new WhisperServerManager()
 let currentRecordingStatus: 'idle' | 'preparing' | 'recording' | 'processing' = 'idle'
 let isOverlayEnabled = store.getSettings().showStatusOverlay
 const OVERLAY_BOTTOM_MARGIN = 32
@@ -236,10 +238,11 @@ app.whenReady().then(() => {
   })
 
   let toggleRecording = async () => { }
-  let cancelRecording: () => { ok?: true; error?: string } = () => ({ error: 'Not recording' })
+  let cancelRecording: () => Promise<{ ok?: true; error?: string }> = async () => ({ error: 'Not recording' })
   const ipcController = registerIpcHandlers(
     store,
     whisperManager,
+    whisperServerManager,
     () => mainWindow,
     {
       onTriggerHotkeyChanged: (hotkey: string) => {
@@ -255,7 +258,7 @@ app.whenReady().then(() => {
           syncOverlayWindow()
           if (status === 'recording') {
             const success = cancelShortcutManager.register('Esc', () => {
-              cancelRecording()
+              void cancelRecording()
             })
             if (!success) {
               console.error('VoiceTypePro: failed to register shortcut Esc')
@@ -263,6 +266,19 @@ app.whenReady().then(() => {
           } else {
             cancelShortcutManager.unregister()
           }
+        }
+      },
+      onSettingChanged: (key, _value, settings) => {
+        if (
+          key === 'asrBackend' ||
+          key === 'useWhisperServer' ||
+          key === 'whisperModel' ||
+          key === 'whisperComputeType' ||
+          key === 'customModelFolder' ||
+          key === 'whisperServerAutoStandby' ||
+          key === 'whisperServerIdleTimeoutMinutes'
+        ) {
+          whisperServerManager.onSettingsChanged(settings, key)
         }
       }
     }
@@ -285,4 +301,5 @@ app.on('activate', () => {
 
 app.on('will-quit', () => {
   shortcutManager.unregisterAll()
+  void whisperServerManager.dispose()
 })

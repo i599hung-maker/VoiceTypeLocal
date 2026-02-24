@@ -1,7 +1,9 @@
 // src/shared/types.ts
 
 export type WhisperModelName = 'base' | 'small' | 'medium' | 'large-v3-turbo'
-export type AsrBackend = 'local' | 'openai'
+export type WhisperComputeType = 'cpu' | 'cuda'
+export type AsrBackend = 'local' | 'openai' | 'gemini'
+export type WhisperServerIdleTimeoutMinutes = 15 | 30 | 60 | 120 | 180
 
 export interface AppSettingsData {
   // Gemini LLM
@@ -16,8 +18,12 @@ export interface AppSettingsData {
   // ASR
   asrBackend: AsrBackend
   whisperModel: WhisperModelName
+  whisperComputeType: WhisperComputeType
   customModelFolder: string // empty string = use default
   openaiApiKey: string
+  useWhisperServer: boolean
+  whisperServerAutoStandby: boolean
+  whisperServerIdleTimeoutMinutes: WhisperServerIdleTimeoutMinutes
 
   // Hotkey (Electron accelerator format, e.g. "Ctrl+/")
   triggerHotkey: string
@@ -37,8 +43,12 @@ export const DEFAULT_SETTINGS: AppSettingsData = {
   writingStyle: 'casual',
   asrBackend: 'local',
   whisperModel: 'small',
+  whisperComputeType: 'cpu',
   customModelFolder: '',
   openaiApiKey: '',
+  useWhisperServer: true,
+  whisperServerAutoStandby: true,
+  whisperServerIdleTimeoutMinutes: 30,
   triggerHotkey: 'Ctrl+/',
   showStatusOverlay: true,
   launchAtLogin: false
@@ -59,6 +69,25 @@ export interface TranscriptionRecord {
   durationSeconds: number
   audioFileName: string | null
   whisperModel: string
+}
+
+export interface WhisperModelStatusItem {
+  name: WhisperModelName
+  downloaded: boolean
+  fileName: string
+  bytes: number | null
+}
+
+export interface WhisperModelStatus {
+  selectedModel: WhisperModelName
+  selectedModelDownloaded: boolean
+  modelDirectory: string
+  models: WhisperModelStatusItem[]
+}
+
+export interface WhisperModelProgress {
+  model: WhisperModelName
+  progress: number
 }
 
 // IPC channel names
@@ -94,6 +123,7 @@ export const IPC = {
   // Model
   MODEL_STATUS: 'model:status',
   MODEL_DOWNLOAD: 'model:download',
+  MODEL_DELETE: 'model:delete',
   MODEL_PROGRESS: 'model:progress',
 
   // API test

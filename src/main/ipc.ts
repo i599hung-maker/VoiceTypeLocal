@@ -1,17 +1,30 @@
 import { ipcMain, BrowserWindow, app, shell, systemPreferences } from 'electron'
 import { IPC } from '../shared/types'
-import type { DictionaryEntry } from '../shared/types'
+import type {
+  DictionaryEntry,
+  AppSettingsData,
+  WhisperModelName,
+  WhisperModelProgress,
+  WhisperModelStatus
+} from '../shared/types'
 import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
+import { WhisperServerManager } from './transcription/whisper-server'
 import { correctTranscription } from './llm/gemini'
 import { transcribeWithOpenAI } from './transcription/openai-whisper'
+import { transcribeWithGemini } from './transcription/gemini-asr'
 import { pasteText } from './paster'
 
 interface RegisterIpcHandlersOptions {
   onTriggerHotkeyChanged?: (hotkey: string) => void
   onShowStatusOverlayChanged?: (enabled: boolean) => void
   onRecordingStatusChanged?: (status: string) => void
+  onSettingChanged?: (
+    key: keyof AppSettingsData,
+    value: unknown,
+    settings: AppSettingsData
+  ) => void
 }
 
 interface RecordingResult {
@@ -22,6 +35,7 @@ interface RecordingResult {
 export function registerIpcHandlers(
   store: StoreManager,
   whisperManager: WhisperManager,
+  whisperServerManager: WhisperServerManager,
   getMainWindow: () => BrowserWindow | null,
   options?: RegisterIpcHandlersOptions
 ): { toggleRecording: () => Promise<void>; cancelRecording: () => Promise<RecordingResult> } {
@@ -35,6 +49,42 @@ export function registerIpcHandlers(
       }
     }
     options?.onRecordingStatusChanged?.(status)
+  }
+
+  const emitModelProgress = (payload: WhisperModelProgress): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.MODEL_PROGRESS, payload)
+      }
+    }
+  }
+
+  const buildModelStatus = (): WhisperModelStatus => {
+    const settings = store.getSettings()
+    const customFolder = settings.customModelFolder || undefined
+    const models = whisperManager.getManagedModelStatuses(customFolder)
+    return {
+      selectedModel: settings.whisperModel,
+      selectedModelDownloaded: models.some(
+        model => model.name === settings.whisperModel && model.downloaded
+      ),
+      modelDirectory: whisperManager.resolveModelDirectory(customFolder),
+      models
+    }
+  }
+
+  const ensureDownloadedSelectedModel = (): { settings: AppSettingsData; changed: boolean } => {
+    const settings = store.getSettings()
+    const customFolder = settings.customModelFolder || undefined
+    const downloaded = whisperManager.getDownloadedManagedModels(customFolder)
+    if (downloaded.length === 0 || downloaded.includes(settings.whisperModel)) {
+      return { settings, changed: false }
+    }
+
+    const nextModel = downloaded[0]
+    store.setSetting('whisperModel', nextModel)
+    const nextSettings = store.getSettings()
+    return { settings: nextSettings, changed: true }
   }
 
   const ensureMicrophoneAccess = async (): Promise<void> => {
@@ -82,6 +132,7 @@ export function registerIpcHandlers(
     await handleStopRecording(
       store,
       whisperManager,
+      whisperServerManager,
       activeRecorder,
       getMainWindow,
       emitRecordingStatus
@@ -150,12 +201,27 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC.GET_SETTINGS, () => store.getSettings())
   ipcMain.handle(IPC.SET_SETTING, (_event, key: string, value: unknown) => {
     store.setSetting(key as any, value as any)
+    let currentSettings = store.getSettings()
+
+    if (key === 'customModelFolder') {
+      const normalized = ensureDownloadedSelectedModel()
+      currentSettings = normalized.settings
+      if (normalized.changed) {
+        options?.onSettingChanged?.('whisperModel', currentSettings.whisperModel, currentSettings)
+      }
+    }
+
     if (key === 'triggerHotkey' && typeof value === 'string') {
       options?.onTriggerHotkeyChanged?.(value)
     }
     if (key === 'showStatusOverlay' && typeof value === 'boolean') {
       options?.onShowStatusOverlayChanged?.(value)
     }
+    options?.onSettingChanged?.(
+      key as keyof AppSettingsData,
+      value,
+      currentSettings
+    )
   })
 
   // --- Dictionary ---
@@ -189,21 +255,31 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC.CANCEL_RECORDING, cancelRecordingInternal)
 
   // --- Model ---
-  ipcMain.handle(IPC.MODEL_STATUS, () => {
+  ipcMain.handle(IPC.MODEL_STATUS, () => buildModelStatus())
+
+  ipcMain.handle(IPC.MODEL_DOWNLOAD, async (_event, model: WhisperModelName) => {
     const settings = store.getSettings()
-    return {
-      downloaded: whisperManager.isModelDownloaded(
-        settings.customModelFolder || undefined,
-        settings.whisperModel
-      ),
-      selectedModel: settings.whisperModel
-    }
+    const customFolder = settings.customModelFolder || undefined
+    await whisperManager.downloadManagedModel(model, customFolder, progress => {
+      emitModelProgress({ model, progress })
+    })
+    return buildModelStatus()
   })
 
-  ipcMain.handle(IPC.MODEL_DOWNLOAD, async () => {
-    // Model download will be handled via external download + copy
-    // For now return instructions
-    return { message: 'Place ggml-model.bin in the models directory' }
+  ipcMain.handle(IPC.MODEL_DELETE, async (_event, model: WhisperModelName) => {
+    const settings = store.getSettings()
+    const customFolder = settings.customModelFolder || undefined
+    whisperManager.deleteManagedModel(model, customFolder)
+
+    const normalized = ensureDownloadedSelectedModel()
+    if (normalized.changed) {
+      options?.onSettingChanged?.('whisperModel', normalized.settings.whisperModel, normalized.settings)
+    } else if (settings.whisperModel === model) {
+      // Force reload when active model file was removed.
+      options?.onSettingChanged?.('whisperModel', settings.whisperModel, store.getSettings())
+    }
+
+    return buildModelStatus()
   })
 
   // --- API Test ---
@@ -260,6 +336,7 @@ export function registerIpcHandlers(
 async function handleStopRecording(
   store: StoreManager,
   whisperManager: WhisperManager,
+  whisperServerManager: WhisperServerManager,
   recorder: AudioRecorder,
   getMainWindow: () => BrowserWindow | null,
   emitRecordingStatus: (status: string) => void
@@ -284,13 +361,31 @@ async function handleStopRecording(
       }
       rawText = await transcribeWithOpenAI(wavBuffer, settings.openaiApiKey)
       modelLabel = 'openai-whisper-1'
+    } else if (settings.asrBackend === 'gemini') {
+      if (!settings.geminiApiKey) {
+        throw new Error('請先在設定中填入 Gemini API 金鑰。')
+      }
+      const geminiWavBuffer = whisperManager.toWhisperWav(samples, sampleRateHz)
+      rawText = await transcribeWithGemini(geminiWavBuffer, settings.geminiApiKey)
+      modelLabel = 'gemini-2.5-flash-asr'
     } else {
-      await whisperManager.loadModel(
+      const modelPath = whisperManager.requireModelPath(
         settings.customModelFolder || undefined,
         settings.whisperModel
       )
-      rawText = await whisperManager.transcribe(samples, sampleRateHz)
-      modelLabel = settings.whisperModel
+
+      if (settings.useWhisperServer) {
+        const whisperWavBuffer = whisperManager.toWhisperWav(samples, sampleRateHz)
+        rawText = await whisperServerManager.transcribe(whisperWavBuffer, modelPath, settings)
+        modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}-server`
+      } else {
+        await whisperManager.loadModel(
+          settings.customModelFolder || undefined,
+          settings.whisperModel
+        )
+        rawText = await whisperManager.transcribe(samples, sampleRateHz, settings.whisperComputeType)
+        modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}`
+      }
     }
 
     if (!rawText) {

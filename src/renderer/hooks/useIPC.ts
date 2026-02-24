@@ -10,7 +10,7 @@ export function useSettings() {
 
   const updateSetting = useCallback(async (key: string, value: unknown) => {
     await window.api.setSetting(key, value)
-    setSettings(prev => prev ? { ...prev, [key]: value } : null)
+    setSettings(await window.api.getSettings())
   }, [])
 
   return { settings, updateSetting, reload: () => window.api.getSettings().then(setSettings) }

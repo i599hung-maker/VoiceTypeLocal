@@ -1,20 +1,15 @@
 import { app } from 'electron'
 import { join } from 'path'
-import { existsSync, mkdirSync, readdirSync } from 'fs'
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync } from 'fs'
 import { writeFile } from 'fs/promises'
-import { readFileSync, unlinkSync } from 'fs'
 import { execFile } from 'child_process'
+import { Readable, Transform } from 'stream'
+import { pipeline } from 'stream/promises'
 import * as OpenCC from 'opencc-js'
-import type { WhisperModelName } from '../../shared/types'
+import type { WhisperComputeType, WhisperModelName, WhisperModelStatusItem } from '../../shared/types'
+import { WHISPER_MODEL_FILE_BY_NAME, WHISPER_MODEL_URL_BY_NAME, WHISPER_MODELS } from '../../shared/whisper-models'
 
 const s2tConverter = OpenCC.Converter({ from: 'cn', to: 'tw' })
-
-const MODEL_FILE_BY_NAME: Record<WhisperModelName, string> = {
-  base: 'ggml-base.bin',
-  small: 'ggml-small.bin',
-  medium: 'ggml-medium.bin',
-  'large-v3-turbo': 'ggml-large-v3-turbo.bin'
-}
 
 const FALLBACK_MODEL_CANDIDATE_FILES = [
   'ggml-model.bin',
@@ -42,8 +37,107 @@ export class WhisperManager {
     return dir
   }
 
+  resolveModelDirectory(customFolder?: string, createIfMissing = false): string {
+    const customDir = customFolder?.trim()
+    const dir = customDir ? customDir : this.getDefaultModelDir()
+    if (createIfMissing && !existsSync(dir)) {
+      mkdirSync(dir, { recursive: true })
+    }
+    return dir
+  }
+
+  getManagedModelPath(model: WhisperModelName, customFolder?: string): string {
+    return join(this.resolveModelDirectory(customFolder), WHISPER_MODEL_FILE_BY_NAME[model])
+  }
+
+  getManagedModelStatuses(customFolder?: string): WhisperModelStatusItem[] {
+    return WHISPER_MODELS.map(model => ({
+      name: model.name,
+      downloaded: this.isManagedModelDownloaded(model.name, customFolder),
+      fileName: model.fileName,
+      bytes: this.getManagedModelSize(model.name, customFolder)
+    }))
+  }
+
+  getDownloadedManagedModels(customFolder?: string): WhisperModelName[] {
+    return WHISPER_MODELS
+      .map(model => model.name)
+      .filter(modelName => this.isManagedModelDownloaded(modelName, customFolder))
+  }
+
+  isManagedModelDownloaded(model: WhisperModelName, customFolder?: string): boolean {
+    const filePath = this.getManagedModelPath(model, customFolder)
+    if (!existsSync(filePath)) return false
+    try {
+      return statSync(filePath).size > 0
+    } catch {
+      return false
+    }
+  }
+
+  async downloadManagedModel(
+    model: WhisperModelName,
+    customFolder?: string,
+    onProgress?: (progress: number) => void
+  ): Promise<void> {
+    const dir = this.resolveModelDirectory(customFolder, true)
+    const destination = join(dir, WHISPER_MODEL_FILE_BY_NAME[model])
+    if (this.isManagedModelDownloaded(model, customFolder)) {
+      onProgress?.(100)
+      return
+    }
+
+    const tempPath = `${destination}.part-${Date.now()}`
+
+    try {
+      const response = await fetch(WHISPER_MODEL_URL_BY_NAME[model], { redirect: 'follow' })
+      if (!response.ok || !response.body) {
+        throw new Error(`模型下載失敗 (HTTP ${response.status})`)
+      }
+
+      const total = Number(response.headers.get('content-length') ?? '0')
+      let received = 0
+      onProgress?.(0)
+
+      const progressTap = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          received += chunk.length
+          if (total > 0) {
+            onProgress?.(Math.max(1, Math.min(99, Math.round((received / total) * 100))))
+          }
+          callback(null, chunk)
+        }
+      })
+
+      await pipeline(
+        Readable.fromWeb(response.body as any),
+        progressTap,
+        createWriteStream(tempPath)
+      )
+
+      if (existsSync(destination)) {
+        unlinkSync(destination)
+      }
+      renameSync(tempPath, destination)
+      onProgress?.(100)
+    } catch (error) {
+      try {
+        if (existsSync(tempPath)) unlinkSync(tempPath)
+      } catch {
+        // Ignore temp cleanup errors
+      }
+      throw error
+    }
+  }
+
+  deleteManagedModel(model: WhisperModelName, customFolder?: string): void {
+    const filePath = this.getManagedModelPath(model, customFolder)
+    if (!existsSync(filePath)) return
+    unlinkSync(filePath)
+  }
+
   private findModelInFolder(folderPath: string, preferredModel: WhisperModelName): string | null {
-    const preferredFilename = MODEL_FILE_BY_NAME[preferredModel]
+    const preferredFilename = WHISPER_MODEL_FILE_BY_NAME[preferredModel]
     const preferredPath = join(folderPath, preferredFilename)
     if (existsSync(preferredPath)) return preferredPath
 
@@ -73,21 +167,29 @@ export class WhisperManager {
     return null
   }
 
+  requireModelPath(customFolder?: string, preferredModel: WhisperModelName = 'small'): string {
+    const modelPath = this.getModelPath(customFolder, preferredModel)
+    if (modelPath) return modelPath
+
+    const defaultDir = this.getDefaultModelDir()
+    throw new Error(
+      `找不到 ${preferredModel} 模型。請放入 ${WHISPER_MODEL_FILE_BY_NAME[preferredModel]} 到：${defaultDir}`
+    )
+  }
+
   isModelDownloaded(customFolder?: string, preferredModel: WhisperModelName = 'small'): boolean {
     return this.getModelPath(customFolder, preferredModel) !== null
   }
 
   async loadModel(customFolder?: string, preferredModel: WhisperModelName = 'small'): Promise<void> {
-    this.modelPath = this.getModelPath(customFolder, preferredModel)
-    if (!this.modelPath) {
-      const defaultDir = this.getDefaultModelDir()
-      throw new Error(
-        `找不到 ${preferredModel} 模型。請放入 ${MODEL_FILE_BY_NAME[preferredModel]} 到：${defaultDir}`
-      )
-    }
+    this.modelPath = this.requireModelPath(customFolder, preferredModel)
   }
 
-  async transcribe(samples: Float32Array, inputSampleRateHz = 16000): Promise<string> {
+  async transcribe(
+    samples: Float32Array,
+    inputSampleRateHz = 16000,
+    whisperComputeType: WhisperComputeType = 'cpu'
+  ): Promise<string> {
     if (!this.modelPath) {
       throw new Error('Model not loaded')
     }
@@ -105,12 +207,21 @@ export class WhisperManager {
     const binaryPath = this.resolveWhisperBinary()
 
     try {
-      const { stdout, stderr } = await this.execWhisper(binaryPath, [
-        '-m', this.modelPath,
-        '-f', tempPath,
-        '-l', 'zh',
-        '-otxt'
-      ])
+      let output: { stdout: string; stderr: string }
+      try {
+        output = await this.execWhisper(
+          binaryPath,
+          this.buildWhisperArgs(this.modelPath, tempPath, whisperComputeType)
+        )
+      } catch (error) {
+        // CUDA mode might be unavailable on some builds; transparently retry on CPU.
+        if (whisperComputeType !== 'cuda') {
+          throw error
+        }
+        output = await this.execWhisper(binaryPath, this.buildWhisperArgs(this.modelPath, tempPath, 'cpu'))
+      }
+
+      const { stdout, stderr } = output
 
       const fromFile = this.readTextFallback(tempPath)
       if (fromFile) return s2tConverter(fromFile)
@@ -122,6 +233,16 @@ export class WhisperManager {
     } finally {
       this.cleanupTempFiles(tempPath)
     }
+  }
+
+  toWhisperWav(samples: Float32Array, inputSampleRateHz = 16000): Buffer {
+    const normalizedRate = Number.isFinite(inputSampleRateHz) && inputSampleRateHz > 0
+      ? Math.round(inputSampleRateHz)
+      : 16000
+    const processed = normalizedRate === 16000
+      ? samples
+      : this.resampleLinear(samples, normalizedRate, 16000)
+    return this.float32ToWav(processed, 16000)
   }
 
   private resolveWhisperBinary(): string {
@@ -261,5 +382,34 @@ export class WhisperManager {
     }
 
     return buffer
+  }
+
+  private getManagedModelSize(model: WhisperModelName, customFolder?: string): number | null {
+    const filePath = this.getManagedModelPath(model, customFolder)
+    if (!existsSync(filePath)) return null
+    try {
+      return statSync(filePath).size
+    } catch {
+      return null
+    }
+  }
+
+  private buildWhisperArgs(
+    modelPath: string,
+    wavPath: string,
+    whisperComputeType: WhisperComputeType
+  ): string[] {
+    const args = [
+      '-m', modelPath,
+      '-f', wavPath,
+      '-l', 'zh',
+      '-otxt'
+    ]
+
+    if (whisperComputeType === 'cuda') {
+      return ['-ngl', '999', ...args]
+    }
+
+    return args
   }
 }

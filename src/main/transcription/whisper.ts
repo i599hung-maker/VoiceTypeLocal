@@ -247,6 +247,7 @@ export class WhisperManager {
 
   private resolveWhisperBinary(): string {
     const candidates = [
+      join(app.getAppPath().replace('app.asar', 'app.asar.unpacked'), 'node_modules/whisper-node/lib/whisper.cpp/main'),
       join(process.cwd(), 'node_modules/whisper-node/lib/whisper.cpp/main'),
       join(app.getAppPath(), 'node_modules/whisper-node/lib/whisper.cpp/main'),
       join(__dirname, '../../node_modules/whisper-node/lib/whisper.cpp/main')
@@ -265,7 +266,7 @@ export class WhisperManager {
       execFile(
         binaryPath,
         args,
-        { timeout: 45000, maxBuffer: 8 * 1024 * 1024 },
+        { timeout: 45000, maxBuffer: 8 * 1024 * 1024, cwd: app.getPath('home') },
         (error, stdout, stderr) => {
           if (error) {
             const stderrText = (stderr ?? '').trim()

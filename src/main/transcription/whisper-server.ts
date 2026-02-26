@@ -174,7 +174,7 @@ export class WhisperServerManager {
       args.unshift('-ngl')
     }
 
-    const serverProcess = spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const serverProcess = spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd: app.getPath('home') })
     this.lastStderrSnippet = ''
 
     serverProcess.stderr.on('data', chunk => {
@@ -248,6 +248,7 @@ export class WhisperServerManager {
 
   private resolveWhisperServerBinary(): string {
     const candidates = [
+      join(app.getAppPath().replace('app.asar', 'app.asar.unpacked'), 'node_modules/whisper-node/lib/whisper.cpp/server'),
       join(process.cwd(), 'node_modules/whisper-node/lib/whisper.cpp/server'),
       join(app.getAppPath(), 'node_modules/whisper-node/lib/whisper.cpp/server'),
       join(__dirname, '../../node_modules/whisper-node/lib/whisper.cpp/server')

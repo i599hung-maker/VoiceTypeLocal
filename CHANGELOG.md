@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 2026-02-26 21:00
+
+### Added（新增）
+- 新增處理階段計時功能（StageTiming），History 顯示 ASR / LLM 各階段耗時與總處理時間
+- History 卡片新增處理時間 badge，hover 顯示詳細耗時 tooltip
+
+### Fixed（修正）
+- 修正 LLM 優化 prompt injection 問題：語音內容像指令時，LLM 不再誤執行，改用 `<transcription>` 標籤隔離 ASR 原始輸出
+
 ## [Unreleased] - 2026-02-24
 
 ### Added（新增）

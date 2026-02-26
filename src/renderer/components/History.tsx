@@ -99,6 +99,33 @@ export default function History() {
                       <span className="material-symbols-outlined text-sm">timer</span>
                       <span>{formatDuration(record.durationSeconds)}</span>
                     </div>
+                    {record.timing && (
+                      <div className="relative group/timing">
+                        <div className="flex items-center gap-1 text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full cursor-default">
+                          <span className="material-symbols-outlined text-sm">speed</span>
+                          <span>{formatMs(record.timing.totalMs)}</span>
+                        </div>
+                        <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-50 hidden group-hover/timing:block">
+                          <div className="bg-slate-800 text-white text-xs rounded-lg px-4 py-3 shadow-lg whitespace-nowrap space-y-1.5">
+                            <div className="flex items-center justify-between gap-6">
+                              <span className="text-slate-300">語音辨識</span>
+                              <span className="font-mono font-bold">{formatMs(record.timing.asrMs)}</span>
+                            </div>
+                            {record.timing.llmMs !== null && (
+                              <div className="flex items-center justify-between gap-6">
+                                <span className="text-slate-300">LLM 修正</span>
+                                <span className="font-mono font-bold">{formatMs(record.timing.llmMs)}</span>
+                              </div>
+                            )}
+                            <div className="border-t border-slate-600 pt-1.5 flex items-center justify-between gap-6">
+                              <span className="text-slate-300">總處理時間</span>
+                              <span className="font-mono font-bold">{formatMs(record.timing.totalMs)}</span>
+                            </div>
+                            <div className="absolute left-1/2 -translate-x-1/2 -top-1 w-2 h-2 bg-slate-800 rotate-45"></div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     {record.whisperModel && (
                       <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full uppercase tracking-wide">
                         {record.whisperModel}
@@ -204,4 +231,8 @@ function formatDuration(seconds: number): string {
   const min = Math.floor(seconds / 60)
   const sec = Math.floor(seconds % 60)
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+}
+
+function formatMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} 秒` : `${ms} ms`
 }

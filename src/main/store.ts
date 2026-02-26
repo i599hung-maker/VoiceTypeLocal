@@ -4,7 +4,7 @@ import { join } from 'path'
 import { existsSync, mkdirSync, unlinkSync } from 'fs'
 import { writeFile, readFile } from 'fs/promises'
 import { randomUUID } from 'crypto'
-import type { AppSettingsData, DictionaryEntry, TranscriptionRecord } from '../shared/types'
+import type { AppSettingsData, DictionaryEntry, TranscriptionRecord, StageTiming } from '../shared/types'
 import { DEFAULT_SETTINGS } from '../shared/types'
 
 interface StoreSchema {
@@ -104,7 +104,8 @@ export class StoreManager {
     correctedText: string,
     durationSeconds: number,
     wavBuffer: Buffer | null,
-    whisperModel: string
+    whisperModel: string,
+    timing?: StageTiming
   ): Promise<TranscriptionRecord> {
     const id = randomUUID()
     let audioFileName: string | null = null
@@ -121,7 +122,8 @@ export class StoreManager {
       timestamp: new Date().toISOString(),
       durationSeconds,
       audioFileName,
-      whisperModel
+      whisperModel,
+      ...(timing ? { timing } : {})
     }
 
     const history = this.getHistory()

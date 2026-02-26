@@ -5,7 +5,8 @@ import type {
   AppSettingsData,
   WhisperModelName,
   WhisperModelProgress,
-  WhisperModelStatus
+  WhisperModelStatus,
+  StageTiming
 } from '../shared/types'
 import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
@@ -355,6 +356,8 @@ async function handleStopRecording(
     let rawText: string
     let modelLabel: string
 
+    const asrStart = Date.now()
+
     if (settings.asrBackend === 'openai') {
       if (!settings.openaiApiKey) {
         throw new Error('請先在設定中填入 OpenAI API 金鑰。')
@@ -388,6 +391,8 @@ async function handleStopRecording(
       }
     }
 
+    const asrMs = Date.now() - asrStart
+
     if (!rawText) {
       win?.webContents.send(
         IPC.TRANSCRIPTION_ERROR,
@@ -399,13 +404,22 @@ async function handleStopRecording(
 
     // LLM correction
     let correctedText = rawText
+    let llmMs: number | null = null
     if (settings.isLLMCorrectionEnabled) {
+      const llmStart = Date.now()
       const dictionary = store.getDictionary()
       correctedText = await correctTranscription(rawText, settings, dictionary)
+      llmMs = Date.now() - llmStart
+    }
+
+    const timing: StageTiming = {
+      asrMs,
+      llmMs,
+      totalMs: asrMs + (llmMs ?? 0)
     }
 
     // Save history with audio
-    await store.addHistory(rawText, correctedText, durationSeconds, wavBuffer, modelLabel)
+    await store.addHistory(rawText, correctedText, durationSeconds, wavBuffer, modelLabel, timing)
 
     // Auto-paste
     await pasteText(correctedText)

@@ -61,6 +61,12 @@ export interface DictionaryEntry {
   note: string
 }
 
+export interface StageTiming {
+  asrMs: number
+  llmMs: number | null // null when LLM correction is disabled
+  totalMs: number
+}
+
 export interface TranscriptionRecord {
   id: string // UUID
   rawText: string
@@ -69,6 +75,7 @@ export interface TranscriptionRecord {
   durationSeconds: number
   audioFileName: string | null
   whisperModel: string
+  timing?: StageTiming
 }
 
 export interface WhisperModelStatusItem {

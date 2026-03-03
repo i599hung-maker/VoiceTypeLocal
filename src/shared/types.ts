@@ -5,15 +5,44 @@ export type WhisperComputeType = 'cpu' | 'cuda'
 export type AsrBackend = 'local' | 'openai' | 'gemini'
 export type WhisperServerIdleTimeoutMinutes = 15 | 30 | 60 | 120 | 180
 
+export type LLMModel = 'gemini-2.0-flash-lite' | 'gemini-2.0-flash' | 'gemini-2.5-flash' | 'gemma-3-27b-it' | 'gemma-3-12b-it'
+
+export const LLM_MODEL_OPTIONS: { value: LLMModel; label: string; description: string }[] = [
+  { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite', description: '最快最便宜' },
+  { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', description: '性價比最佳' },
+  { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', description: '最強但較貴' },
+  { value: 'gemma-3-27b-it', label: 'Gemma 3 27B', description: '開源大模型' },
+  { value: 'gemma-3-12b-it', label: 'Gemma 3 12B', description: '開源中型' },
+]
+
+export interface GeminiApiProfile {
+  id: string
+  name: string
+  apiKey: string
+}
+
+export interface CustomPromptPreset {
+  id: string
+  name: string
+  prompt: string
+}
+
 export interface AppSettingsData {
   // Gemini LLM
   geminiApiKey: string
+  llmModel: LLMModel
+  geminiApiProfiles: GeminiApiProfile[]
+  activeGeminiProfileId: string
   isLLMCorrectionEnabled: boolean
   autoPunctuation: boolean
   removeFillerWords: boolean
   autoCorrectSelf: boolean
   autoFormatting: boolean
   writingStyle: 'casual' | 'formal' | 'professional'
+  isCustomPromptMode: boolean
+  customPrompt: string
+  customPromptPresets: CustomPromptPreset[]
+  activeCustomPromptPresetId: string
 
   // ASR
   asrBackend: AsrBackend
@@ -35,12 +64,19 @@ export interface AppSettingsData {
 
 export const DEFAULT_SETTINGS: AppSettingsData = {
   geminiApiKey: '',
+  llmModel: 'gemini-2.0-flash-lite',
+  geminiApiProfiles: [],
+  activeGeminiProfileId: '',
   isLLMCorrectionEnabled: true,
   autoPunctuation: true,
   removeFillerWords: true,
   autoCorrectSelf: true,
   autoFormatting: false,
   writingStyle: 'casual',
+  isCustomPromptMode: false,
+  customPrompt: '',
+  customPromptPresets: [],
+  activeCustomPromptPresetId: '',
   asrBackend: 'local',
   whisperModel: 'small',
   whisperComputeType: 'cpu',
@@ -75,6 +111,7 @@ export interface TranscriptionRecord {
   durationSeconds: number
   audioFileName: string | null
   whisperModel: string
+  llmModel?: string | null
   timing?: StageTiming
 }
 

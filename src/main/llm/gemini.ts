@@ -2,7 +2,6 @@ import type { AppSettingsData, DictionaryEntry } from '../../shared/types'
 import { buildCorrectionPrompt } from './prompt'
 
 const BASE_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models'
-const GEMINI_MODEL = 'gemini-2.5-flash'
 
 export async function correctTranscription(
   rawText: string,
@@ -14,22 +13,47 @@ export async function correctTranscription(
     return rawText
   }
 
-  const url = `${BASE_ENDPOINT}/${GEMINI_MODEL}:generateContent?key=${settings.geminiApiKey}`
-  const prompt = buildCorrectionPrompt(rawText, settings, dictionary)
+  const model = settings.llmModel || 'gemini-2.0-flash-lite'
+  const url = `${BASE_ENDPOINT}/${model}:generateContent?key=${settings.geminiApiKey}`
 
-  const body = {
-    systemInstruction: {
-      parts: [{ text: prompt.system }]
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: prompt.user }]
+  let body: Record<string, unknown>
+
+  const activePreset = settings.isCustomPromptMode
+    ? settings.customPromptPresets.find(p => p.id === settings.activeCustomPromptPresetId)
+      ?? settings.customPromptPresets[0]
+    : null
+
+  if (activePreset?.prompt) {
+    const userMessage = `${activePreset.prompt}\n原始文字：「${rawText}」`
+    body = {
+      contents: [
+        { role: 'user', parts: [{ text: userMessage }] }
+      ],
+      generationConfig: {
+        temperature: 0.3,
+        maxOutputTokens: Math.max(rawText.length * 10, 2048)
       }
-    ],
-    generationConfig: {
-      temperature: 0.3,
-      maxOutputTokens: Math.max(rawText.length * 10, 2048)
+    }
+  } else {
+    const prompt = buildCorrectionPrompt(rawText, settings, dictionary)
+    // Gemma models don't support systemInstruction — merge into user message
+    const isGemma = model.startsWith('gemma-')
+    body = {
+      ...(isGemma ? {} : {
+        systemInstruction: {
+          parts: [{ text: prompt.system }]
+        }
+      }),
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: isGemma ? `${prompt.system}\n\n${prompt.user}` : prompt.user }]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.3,
+        maxOutputTokens: Math.max(rawText.length * 10, 2048)
+      }
     }
   }
 

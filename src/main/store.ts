@@ -57,6 +57,19 @@ export class StoreManager {
   getSettings(): AppSettingsData {
     const current = this.store.get('settings')
     const merged: AppSettingsData = { ...DEFAULT_SETTINGS, ...current }
+
+    // Migrate old single customPrompt to presets array
+    if (merged.customPrompt && merged.customPromptPresets.length === 0) {
+      const preset = {
+        id: randomUUID(),
+        name: '自訂 Prompt 1',
+        prompt: merged.customPrompt,
+      }
+      merged.customPromptPresets = [preset]
+      merged.activeCustomPromptPresetId = preset.id
+      merged.customPrompt = ''
+    }
+
     this.store.set('settings', merged)
     return merged
   }
@@ -105,7 +118,8 @@ export class StoreManager {
     durationSeconds: number,
     wavBuffer: Buffer | null,
     whisperModel: string,
-    timing?: StageTiming
+    timing?: StageTiming,
+    llmModel?: string | null
   ): Promise<TranscriptionRecord> {
     const id = randomUUID()
     let audioFileName: string | null = null
@@ -123,6 +137,7 @@ export class StoreManager {
       durationSeconds,
       audioFileName,
       whisperModel,
+      llmModel: llmModel ?? null,
       ...(timing ? { timing } : {})
     }
 

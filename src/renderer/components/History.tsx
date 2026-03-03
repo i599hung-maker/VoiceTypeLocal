@@ -131,6 +131,11 @@ export default function History() {
                         {record.whisperModel}
                       </span>
                     )}
+                    {record.llmModel && (
+                      <span className="text-[10px] font-bold text-violet-500 bg-violet-50 px-2 py-0.5 rounded-full tracking-wide">
+                        {record.llmModel}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                     {record.audioFileName && (

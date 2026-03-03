@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 2026-03-03 22:30
+
+### Fixed（修正）
+- 修正自訂 Prompt 模式下無法輸入中文的問題：注音輸入法組字期間 IME composition 被 IPC round-trip 打斷，新增 IMEInput 元件緩衝本地輸入
+
+### Changed（變更）
+- Gemini API 測試連線改用當前選定的 LLM 模型，而非寫死 gemini-2.5-flash
+- History 記錄新增顯示 LLM 模型名稱 badge
+
 ## [Unreleased] - 2026-02-26 21:00
 
 ### Added（新增）

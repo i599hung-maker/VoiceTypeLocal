@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSettings } from '../hooks/useIPC'
 import { useToast } from './Toast'
 import type {
@@ -86,6 +86,39 @@ function normalizeModelStatus(raw: unknown, selectedModel: WhisperModelName): Wh
     modelDirectory: typeof value.modelDirectory === 'string' ? value.modelDirectory : '',
     models
   }
+}
+
+/** Input/textarea that buffers locally during IME composition (e.g. 注音) */
+function IMEInput({ as: Tag = 'input', value, onChange, ...rest }: {
+  as?: 'input' | 'textarea'
+  value: string
+  onChange: (value: string) => void
+  [key: string]: unknown
+}) {
+  const [local, setLocal] = useState(value)
+  const composingRef = useRef(false)
+
+  // Sync from parent when not composing
+  useEffect(() => {
+    if (!composingRef.current) setLocal(value)
+  }, [value])
+
+  return (
+    <Tag
+      {...rest as Record<string, unknown>}
+      value={local}
+      onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        setLocal(e.target.value)
+        if (!composingRef.current) onChange(e.target.value)
+      }}
+      onCompositionStart={() => { composingRef.current = true }}
+      onCompositionEnd={(e: React.CompositionEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        composingRef.current = false
+        setLocal(e.currentTarget.value)
+        onChange(e.currentTarget.value)
+      }}
+    />
+  )
 }
 
 export default function Settings() {
@@ -882,11 +915,11 @@ export default function Settings() {
                     <>
                       <div className="flex items-center gap-3">
                         <label className="text-sm font-semibold text-slate-700 shrink-0">名稱</label>
-                        <input
+                        <IMEInput
                           type="text"
                           className="flex-1 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                           value={active.name}
-                          onChange={e => updateActivePreset({ name: e.target.value })}
+                          onChange={(v: string) => updateActivePreset({ name: v })}
                         />
                         {settings.customPromptPresets.length > 1 && (
                           <button
@@ -903,11 +936,12 @@ export default function Settings() {
                       </div>
                       <div>
                         <p className="text-xs text-slate-400 mb-2">語音辨識的原始文字會自動附加在 Prompt 最後，格式為：原始文字：「...」</p>
-                        <textarea
+                        <IMEInput
+                          as="textarea"
                           className="w-full h-48 p-3 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-700 resize-y focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
                           placeholder="在此輸入您的自訂 Prompt..."
                           value={active.prompt}
-                          onChange={e => updateActivePreset({ prompt: e.target.value })}
+                          onChange={(v: string) => updateActivePreset({ prompt: v })}
                         />
                       </div>
                     </>

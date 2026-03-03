@@ -286,7 +286,8 @@ export function registerIpcHandlers(
   // --- API Test ---
   ipcMain.handle(IPC.TEST_GEMINI, async (_event, apiKey: string) => {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`
+      const model = store.getSettings().llmModel || 'gemini-2.0-flash-lite'
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -419,7 +420,8 @@ async function handleStopRecording(
     }
 
     // Save history with audio
-    await store.addHistory(rawText, correctedText, durationSeconds, wavBuffer, modelLabel, timing)
+    const llmModelUsed = settings.isLLMCorrectionEnabled ? (settings.llmModel || 'gemini-2.0-flash-lite') : null
+    await store.addHistory(rawText, correctedText, durationSeconds, wavBuffer, modelLabel, timing, llmModelUsed)
 
     // Auto-paste
     await pasteText(correctedText)

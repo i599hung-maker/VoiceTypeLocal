@@ -7,7 +7,9 @@ import type {
   WhisperServerIdleTimeoutMinutes,
   WhisperComputeType,
   WhisperModelStatus,
-  WhisperModelStatusItem
+  WhisperModelStatusItem,
+  GeminiApiProfile,
+  CustomPromptPreset
 } from '../../shared/types'
 import { WHISPER_MODELS } from '../../shared/whisper-models'
 
@@ -99,6 +101,63 @@ export default function Settings() {
   const [modelActionTarget, setModelActionTarget] = useState<WhisperModelName | null>(null)
   const [modelActionType, setModelActionType] = useState<'download' | 'delete' | null>(null)
   const [modelProgressByName, setModelProgressByName] = useState<Partial<Record<WhisperModelName, number>>>({})
+  const [addingProfile, setAddingProfile] = useState(false)
+  const [newProfileName, setNewProfileName] = useState('')
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null)
+  const [editingProfileName, setEditingProfileName] = useState('')
+
+  // --- Gemini API Profile helpers ---
+  const profiles = settings?.geminiApiProfiles ?? []
+  const activeProfileId = settings?.activeGeminiProfileId ?? ''
+  const activeProfile = profiles.find(p => p.id === activeProfileId)
+
+  const switchProfile = (profile: GeminiApiProfile) => {
+    updateSetting('activeGeminiProfileId', profile.id)
+    updateSetting('geminiApiKey', profile.apiKey)
+    setGeminiStatus('idle')
+  }
+
+  const addProfile = (name: string) => {
+    const id = crypto.randomUUID()
+    const newProfile: GeminiApiProfile = { id, name, apiKey: '' }
+    const updated = [...profiles, newProfile]
+    updateSetting('geminiApiProfiles', updated)
+    updateSetting('activeGeminiProfileId', id)
+    updateSetting('geminiApiKey', '')
+    setGeminiStatus('idle')
+  }
+
+  const deleteProfile = (id: string) => {
+    const updated = profiles.filter(p => p.id !== id)
+    updateSetting('geminiApiProfiles', updated)
+    if (activeProfileId === id) {
+      const next = updated[0]
+      if (next) {
+        updateSetting('activeGeminiProfileId', next.id)
+        updateSetting('geminiApiKey', next.apiKey)
+      } else {
+        updateSetting('activeGeminiProfileId', '')
+        updateSetting('geminiApiKey', '')
+      }
+    }
+    setGeminiStatus('idle')
+  }
+
+  const updateProfileApiKey = (key: string) => {
+    updateSetting('geminiApiKey', key)
+    if (activeProfile) {
+      const updated = profiles.map(p => p.id === activeProfile.id ? { ...p, apiKey: key } : p)
+      updateSetting('geminiApiProfiles', updated)
+    }
+  }
+
+  const renameProfile = (id: string, name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const updated = profiles.map(p => p.id === id ? { ...p, name: trimmed } : p)
+    updateSetting('geminiApiProfiles', updated)
+    setEditingProfileId(null)
+  }
 
   const handleTestGemini = async () => {
     if (!settings) return
@@ -499,11 +558,11 @@ export default function Settings() {
           </div>
 
           <div className={settings.isLLMCorrectionEnabled ? '' : 'llm-disabled-overlay'}>
-            {/* API Key */}
+            {/* API Profiles & Key */}
             <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 mb-6">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-slate-900 text-lg font-bold">API 設定</h3>
+                  <h3 className="text-slate-900 text-lg font-bold">API 帳號</h3>
                   {geminiStatus === 'ok' && (
                     <span className="bg-emerald-50 text-emerald-600 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-emerald-200 flex items-center gap-1">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
@@ -518,40 +577,167 @@ export default function Settings() {
                   )}
                 </div>
               </div>
-              <div className="flex flex-col gap-2">
-                <label className="text-sm font-semibold text-slate-700">Gemini API 金鑰</label>
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <div className="relative flex-1">
-                    <input
-                      type={showApiKey ? 'text' : 'password'}
-                      value={settings.geminiApiKey}
-                      onChange={e => updateSetting('geminiApiKey', e.target.value)}
-                      placeholder="AIza..."
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all pr-12"
-                    />
+
+              {/* Profile Selector */}
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center gap-2">
+                  <select
+                    value={activeProfileId}
+                    onChange={e => {
+                      const p = profiles.find(pr => pr.id === e.target.value)
+                      if (p) switchProfile(p)
+                    }}
+                    className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-bold text-slate-700 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none cursor-pointer"
+                  >
+                    {profiles.length === 0 && <option value="">尚未建立帳號</option>}
+                    {profiles.map(p => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                  {activeProfile && editingProfileId !== activeProfile.id && (
                     <button
-                      onClick={() => setShowApiKey(!showApiKey)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      onClick={() => { setEditingProfileId(activeProfile.id); setEditingProfileName(activeProfile.name) }}
+                      title="重新命名"
+                      className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                     >
-                      <span className="material-symbols-outlined text-[20px]">
-                        {showApiKey ? 'visibility_off' : 'visibility'}
-                      </span>
+                      <span className="material-symbols-outlined text-[18px]">edit</span>
+                    </button>
+                  )}
+                  {activeProfile && (
+                    <button
+                      onClick={() => { if (confirm(`刪除帳號「${activeProfile.name}」？`)) deleteProfile(activeProfile.id) }}
+                      title="刪除帳號"
+                      className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">delete</span>
+                    </button>
+                  )}
+                  {addingProfile ? (
+                    <form
+                      className="flex items-center gap-1"
+                      onSubmit={e => {
+                        e.preventDefault()
+                        const name = newProfileName.trim()
+                        if (name) { addProfile(name); setNewProfileName(''); setAddingProfile(false) }
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        value={newProfileName}
+                        onChange={e => setNewProfileName(e.target.value)}
+                        onBlur={() => { if (!newProfileName.trim()) setAddingProfile(false) }}
+                        placeholder="帳號名稱"
+                        className="w-28 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                      />
+                      <button type="submit" className="p-2 text-primary hover:bg-primary/10 rounded-lg cursor-pointer">
+                        <span className="material-symbols-outlined text-[18px]">check</span>
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      onClick={() => setAddingProfile(true)}
+                      title="新增帳號"
+                      className="p-2 text-slate-400 hover:text-primary hover:bg-primary/5 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">add</span>
+                    </button>
+                  )}
+                </div>
+                {editingProfileId && activeProfile && editingProfileId === activeProfile.id && (
+                  <form
+                    className="flex items-center gap-2"
+                    onSubmit={e => { e.preventDefault(); renameProfile(activeProfile.id, editingProfileName) }}
+                  >
+                    <input
+                      autoFocus
+                      value={editingProfileName}
+                      onChange={e => setEditingProfileName(e.target.value)}
+                      onBlur={() => renameProfile(activeProfile.id, editingProfileName)}
+                      onKeyDown={e => { if (e.key === 'Escape') setEditingProfileId(null) }}
+                      placeholder="新名稱"
+                      className="flex-1 px-3 py-2 text-sm border border-primary rounded-lg bg-white focus:ring-2 focus:ring-primary/20 outline-none"
+                    />
+                    <button type="submit" className="px-3 py-2 text-sm font-bold text-white bg-primary rounded-lg hover:bg-primary/90 cursor-pointer">
+                      儲存
+                    </button>
+                    <button type="button" onClick={() => setEditingProfileId(null)} className="px-3 py-2 text-sm font-bold text-slate-500 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer">
+                      取消
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {/* API Key for active profile */}
+              {profiles.length > 0 && activeProfile && (
+                <div className="flex flex-col gap-2">
+                  <label className="text-sm font-semibold text-slate-700">API 金鑰</label>
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <div className="relative flex-1">
+                      <input
+                        type={showApiKey ? 'text' : 'password'}
+                        value={settings.geminiApiKey}
+                        onChange={e => updateProfileApiKey(e.target.value)}
+                        placeholder="AIza..."
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all pr-12"
+                      />
+                      <button
+                        onClick={() => setShowApiKey(!showApiKey)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[20px]">
+                          {showApiKey ? 'visibility_off' : 'visibility'}
+                        </span>
+                      </button>
+                    </div>
+                    <button
+                      onClick={handleTestGemini}
+                      disabled={testingGemini}
+                      className="px-5 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
+                    >
+                      {testingGemini ? '測試中...' : '測試連線'}
                     </button>
                   </div>
-                  <button
-                    onClick={handleTestGemini}
-                    disabled={testingGemini}
-                    className="px-5 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
-                  >
-                    {testingGemini ? '測試中...' : '測試連線'}
-                  </button>
+                  <p className="text-xs text-slate-400 mt-1 italic">金鑰將進行端對端加密儲存。</p>
                 </div>
-                <p className="text-xs text-slate-400 mt-1 italic">金鑰將進行端對端加密儲存。</p>
+              )}
+
+              {/* No profiles hint */}
+              {profiles.length === 0 && (
+                <p className="text-sm text-slate-400 italic">點擊「新增帳號」建立您的第一個 API 帳號（例如 Free、Paid）。</p>
+              )}
+
+              {/* LLM Model Selector */}
+              <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+                <label className="text-sm font-semibold text-slate-700">校正模型</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {([
+                    { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite', desc: '最快最便宜' },
+                    { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', desc: '性價比最佳' },
+                    { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', desc: '最強但較貴' },
+                    { value: 'gemma-3-27b-it', label: 'Gemma 3 27B', desc: '開源大模型' },
+                    { value: 'gemma-3-12b-it', label: 'Gemma 3 12B', desc: '開源中型' },
+                  ] as const).map(m => (
+                    <button
+                      key={m.value}
+                      onClick={() => updateSetting('llmModel', m.value)}
+                      className={`flex flex-col items-start p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                        settings.llmModel === m.value
+                          ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
+                          : 'border-slate-200 bg-slate-50 hover:border-slate-300'
+                      }`}
+                    >
+                      <span className={`text-sm font-bold ${settings.llmModel === m.value ? 'text-primary' : 'text-slate-700'}`}>
+                        {m.label}
+                      </span>
+                      <span className="text-xs text-slate-400">{m.desc}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
             {/* Feature Toggles Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+            <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 mb-6 ${settings.isCustomPromptMode ? 'opacity-40 pointer-events-none' : ''}`}>
               <ToggleCard
                 icon="format_quote"
                 label="自動標點符號"
@@ -583,7 +769,7 @@ export default function Settings() {
             </div>
 
             {/* Writing Style */}
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className={`rounded-xl border border-slate-200 bg-white p-6 shadow-sm ${settings.isCustomPromptMode ? 'opacity-40 pointer-events-none' : ''}`}>
               <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-1">
                   <h3 className="text-slate-900 text-lg font-bold">寫作風格</h3>
@@ -605,6 +791,130 @@ export default function Settings() {
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* Custom Prompt Mode */}
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-amber-100 rounded-lg text-amber-600">
+                  <span className="material-symbols-outlined">edit_note</span>
+                </div>
+                <div>
+                  <h3 className="text-slate-900 text-lg font-bold">自訂 Prompt 模式</h3>
+                  <p className="text-slate-500 text-sm">啟用後將忽略上方所有校正設定，改用自訂 Prompt 直接與模型對話。</p>
+                </div>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  className="sr-only peer"
+                  checked={settings.isCustomPromptMode}
+                  onChange={e => {
+                    const enabling = e.target.checked
+                    updateSetting('isCustomPromptMode', enabling)
+                    if (enabling && settings.customPromptPresets.length === 0) {
+                      const id = crypto.randomUUID()
+                      const newPreset: CustomPromptPreset = {
+                        id,
+                        name: 'Prompt 1',
+                        prompt: ''
+                      }
+                      updateSetting('customPromptPresets', [newPreset])
+                      updateSetting('activeCustomPromptPresetId', id)
+                    }
+                  }}
+                />
+                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary" />
+              </label>
+            </div>
+            {settings.isCustomPromptMode && (
+              <div className="mt-4 space-y-4">
+                {/* Preset tab bar */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {settings.customPromptPresets.map(preset => (
+                    <button
+                      key={preset.id}
+                      onClick={() => updateSetting('activeCustomPromptPresetId', preset.id)}
+                      className={`px-3 py-1.5 text-sm font-bold rounded-lg border transition-all cursor-pointer ${
+                        preset.id === settings.activeCustomPromptPresetId
+                          ? 'bg-primary text-white border-primary shadow-sm'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => {
+                      const id = crypto.randomUUID()
+                      const newPreset: CustomPromptPreset = {
+                        id,
+                        name: `Prompt ${settings.customPromptPresets.length + 1}`,
+                        prompt: ''
+                      }
+                      updateSetting('customPromptPresets', [...settings.customPromptPresets, newPreset])
+                      updateSetting('activeCustomPromptPresetId', id)
+                    }}
+                    className="px-3 py-1.5 text-sm font-bold rounded-lg border border-dashed border-slate-300 text-slate-400 hover:text-slate-600 hover:border-slate-400 transition-all cursor-pointer"
+                  >
+                    + 新增
+                  </button>
+                </div>
+
+                {/* Active preset editor */}
+                {(() => {
+                  const active = settings.customPromptPresets.find(
+                    p => p.id === settings.activeCustomPromptPresetId
+                  )
+                  if (!active) return null
+
+                  const updateActivePreset = (patch: Partial<CustomPromptPreset>) => {
+                    updateSetting(
+                      'customPromptPresets',
+                      settings.customPromptPresets.map(p =>
+                        p.id === active.id ? { ...p, ...patch } : p
+                      )
+                    )
+                  }
+
+                  return (
+                    <>
+                      <div className="flex items-center gap-3">
+                        <label className="text-sm font-semibold text-slate-700 shrink-0">名稱</label>
+                        <input
+                          type="text"
+                          className="flex-1 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                          value={active.name}
+                          onChange={e => updateActivePreset({ name: e.target.value })}
+                        />
+                        {settings.customPromptPresets.length > 1 && (
+                          <button
+                            onClick={() => {
+                              const remaining = settings.customPromptPresets.filter(p => p.id !== active.id)
+                              updateSetting('customPromptPresets', remaining)
+                              updateSetting('activeCustomPromptPresetId', remaining[0].id)
+                            }}
+                            className="px-3 py-2 text-sm font-bold rounded-lg border border-red-200 text-red-500 hover:bg-red-50 transition-all cursor-pointer"
+                          >
+                            刪除
+                          </button>
+                        )}
+                      </div>
+                      <div>
+                        <p className="text-xs text-slate-400 mb-2">語音辨識的原始文字會自動附加在 Prompt 最後，格式為：原始文字：「...」</p>
+                        <textarea
+                          className="w-full h-48 p-3 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-700 resize-y focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                          placeholder="在此輸入您的自訂 Prompt..."
+                          value={active.prompt}
+                          onChange={e => updateActivePreset({ prompt: e.target.value })}
+                        />
+                      </div>
+                    </>
+                  )
+                })()}
+              </div>
+            )}
           </div>
 
           {/* Upcoming Features */}

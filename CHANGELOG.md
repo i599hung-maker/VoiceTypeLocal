@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] - 2026-04-10 17:50
+
+### Changed（變更）
+- 升級 Gemma 3 模型至 Gemma 4（gemma-4-31b-it、gemma-4-26b-a4b-it）
+- 新增 Gemma 4 thinking mode 支援，自動跳過 thought parts 取得最終回應
+- 重構 generationConfig 與 isGemma 判斷邏輯至共用範圍，減少重複程式碼
+- 新增 store migration 自動將舊版 Gemma 3 model ID 轉換為 Gemma 4
+
 ## [Unreleased] - 2026-03-03 22:30
 
 ### Fixed（修正）

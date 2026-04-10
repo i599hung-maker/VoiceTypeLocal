@@ -5,14 +5,14 @@ export type WhisperComputeType = 'cpu' | 'cuda'
 export type AsrBackend = 'local' | 'openai' | 'gemini'
 export type WhisperServerIdleTimeoutMinutes = 15 | 30 | 60 | 120 | 180
 
-export type LLMModel = 'gemini-2.0-flash-lite' | 'gemini-2.0-flash' | 'gemini-2.5-flash' | 'gemma-3-27b-it' | 'gemma-3-12b-it'
+export type LLMModel = 'gemini-2.0-flash-lite' | 'gemini-2.0-flash' | 'gemini-2.5-flash' | 'gemma-4-31b-it' | 'gemma-4-26b-a4b-it'
 
 export const LLM_MODEL_OPTIONS: { value: LLMModel; label: string; description: string }[] = [
   { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite', description: '最快最便宜' },
   { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', description: '性價比最佳' },
   { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', description: '最強但較貴' },
-  { value: 'gemma-3-27b-it', label: 'Gemma 3 27B', description: '開源大模型' },
-  { value: 'gemma-3-12b-it', label: 'Gemma 3 12B', description: '開源中型' },
+  { value: 'gemma-4-31b-it', label: 'Gemma 4 31B', description: '開源大模型' },
+  { value: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE', description: '開源中型' },
 ]
 
 export interface GeminiApiProfile {

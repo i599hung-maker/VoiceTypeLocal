@@ -58,6 +58,10 @@ export class StoreManager {
     const current = this.store.get('settings')
     const merged: AppSettingsData = { ...DEFAULT_SETTINGS, ...current }
 
+    // Migrate Gemma 3 model IDs to Gemma 4
+    if (merged.llmModel === 'gemma-3-27b-it') merged.llmModel = 'gemma-4-31b-it'
+    if (merged.llmModel === 'gemma-3-12b-it') merged.llmModel = 'gemma-4-26b-a4b-it'
+
     // Migrate old single customPrompt to presets array
     if (merged.customPrompt && merged.customPromptPresets.length === 0) {
       const preset = {

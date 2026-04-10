@@ -747,8 +747,8 @@ export default function Settings() {
                     { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite', desc: '最快最便宜' },
                     { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', desc: '性價比最佳' },
                     { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', desc: '最強但較貴' },
-                    { value: 'gemma-3-27b-it', label: 'Gemma 3 27B', desc: '開源大模型' },
-                    { value: 'gemma-3-12b-it', label: 'Gemma 3 12B', desc: '開源中型' },
+                    { value: 'gemma-4-31b-it', label: 'Gemma 4 31B', desc: '開源大模型' },
+                    { value: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE', desc: '開源中型' },
                   ] as const).map(m => (
                     <button
                       key={m.value}

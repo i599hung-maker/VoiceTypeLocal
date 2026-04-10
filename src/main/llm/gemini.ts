@@ -23,21 +23,23 @@ export async function correctTranscription(
       ?? settings.customPromptPresets[0]
     : null
 
+  const isGemma = model.startsWith('gemma-')
+  const generationConfig = {
+    temperature: 0.3,
+    maxOutputTokens: Math.max(rawText.length * 10, 2048)
+  }
+
   if (activePreset?.prompt) {
     const userMessage = `${activePreset.prompt}\n原始文字：「${rawText}」`
     body = {
       contents: [
         { role: 'user', parts: [{ text: userMessage }] }
       ],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: Math.max(rawText.length * 10, 2048)
-      }
+      generationConfig
     }
   } else {
     const prompt = buildCorrectionPrompt(rawText, settings, dictionary)
     // Gemma models don't support systemInstruction — merge into user message
-    const isGemma = model.startsWith('gemma-')
     body = {
       ...(isGemma ? {} : {
         systemInstruction: {
@@ -50,10 +52,7 @@ export async function correctTranscription(
           parts: [{ text: isGemma ? `${prompt.system}\n\n${prompt.user}` : prompt.user }]
         }
       ],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: Math.max(rawText.length * 10, 2048)
-      }
+      generationConfig
     }
   }
 
@@ -71,7 +70,11 @@ export async function correctTranscription(
     }
 
     const json = await response.json()
-    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text
+    // Skip thought parts (Gemma 4 thinking mode) — take last non-thought text part
+    const parts = json?.candidates?.[0]?.content?.parts ?? []
+    console.log('VoiceTypePro: API response parts:', JSON.stringify(parts.map((p: Record<string, unknown>) => ({ thought: p.thought, textLen: typeof p.text === 'string' ? (p.text as string).length : 0 }))))
+    const textPart = parts.filter((p: Record<string, unknown>) => !p.thought).pop()
+    const text = textPart?.text
     if (typeof text === 'string') {
       const corrected = text.trim()
       return corrected || rawText

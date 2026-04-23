@@ -270,7 +270,6 @@ app.whenReady().then(() => {
       },
       onSettingChanged: (key, _value, settings) => {
         if (
-          key === 'asrBackend' ||
           key === 'useWhisperServer' ||
           key === 'whisperModel' ||
           key === 'whisperComputeType' ||
@@ -301,5 +300,10 @@ app.on('activate', () => {
 
 app.on('will-quit', () => {
   shortcutManager.unregisterAll()
+  cancelShortcutManager.unregisterAll()
   void whisperServerManager.dispose()
+  // 不要在 quit 時 dispose 本地 LLM：node-llama-cpp 的 native dispose
+  // 會與 Electron 拆除 main process 互相競爭，ggml/Metal context 拆到一半
+  // 拋出未捕獲的 C++ 例外 → SIGABRT。OS 會回收 process 記憶體/GPU。
+  // disposeLocalLLM() 仍保留給切換模型、重新下載等 app 仍在執行時的場景。
 })

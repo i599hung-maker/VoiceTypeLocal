@@ -1,5 +1,5 @@
-appId: com.voicetypepro.app
-productName: VoiceTypePro
+appId: com.voicetypelocal.app
+productName: VoiceTypeLocal
 directories:
   output: dist
 mac:
@@ -20,6 +20,9 @@ nsis:
 files:
   - out/**/*
   - resources/**/*
+asarUnpack:
+  - node_modules/node-llama-cpp/**
+  - node_modules/@node-llama-cpp/**
 extraResources:
   - from: models/
     to: models/

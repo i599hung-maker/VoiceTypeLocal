@@ -27,7 +27,7 @@ export default function Sidebar({ current, onNavigate }: SidebarProps) {
             <rect fill="currentColor" className="text-primary" x="687.02" y="357.35" width="70.01" height="309.3" rx="35" ry="35"/>
             <rect fill="currentColor" className="text-primary" x="827.03" y="437.54" width="70.01" height="148.92" rx="35" ry="35"/>
           </svg>
-          <h1 className="text-lg font-bold tracking-tight text-slate-900 leading-none">VoiceType Pro</h1>
+          <h1 className="text-lg font-bold tracking-tight text-slate-900 leading-none">VoiceTypeLocal</h1>
         </div>
 
         {/* Nav Items */}

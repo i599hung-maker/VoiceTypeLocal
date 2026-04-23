@@ -3,15 +3,13 @@ import { useSettings } from '../hooks/useIPC'
 import { useToast } from './Toast'
 import type {
   WhisperModelName,
-  AsrBackend,
   WhisperServerIdleTimeoutMinutes,
-  WhisperComputeType,
   WhisperModelStatus,
   WhisperModelStatusItem,
-  GeminiApiProfile,
   CustomPromptPreset
 } from '../../shared/types'
 import { WHISPER_MODELS } from '../../shared/whisper-models'
+import LocalModelPanel from './LocalModelPanel'
 
 type Tab = 'general' | 'asr' | 'llm' | 'models' | 'hotkey'
 
@@ -125,96 +123,10 @@ export default function Settings() {
   const { settings, updateSetting, reload } = useSettings()
   const { toast } = useToast()
   const [tab, setTab] = useState<Tab>('llm')
-  const [showApiKey, setShowApiKey] = useState(false)
-  const [testingGemini, setTestingGemini] = useState(false)
-  const [testingOpenai, setTestingOpenai] = useState(false)
-  const [geminiStatus, setGeminiStatus] = useState<'idle' | 'ok' | 'error'>('idle')
-  const [openaiStatus, setOpenaiStatus] = useState<'idle' | 'ok' | 'error'>('idle')
   const [modelStatus, setModelStatus] = useState<WhisperModelStatus | null>(null)
   const [modelActionTarget, setModelActionTarget] = useState<WhisperModelName | null>(null)
   const [modelActionType, setModelActionType] = useState<'download' | 'delete' | null>(null)
   const [modelProgressByName, setModelProgressByName] = useState<Partial<Record<WhisperModelName, number>>>({})
-  const [addingProfile, setAddingProfile] = useState(false)
-  const [newProfileName, setNewProfileName] = useState('')
-  const [editingProfileId, setEditingProfileId] = useState<string | null>(null)
-  const [editingProfileName, setEditingProfileName] = useState('')
-
-  // --- Gemini API Profile helpers ---
-  const profiles = settings?.geminiApiProfiles ?? []
-  const activeProfileId = settings?.activeGeminiProfileId ?? ''
-  const activeProfile = profiles.find(p => p.id === activeProfileId)
-
-  const switchProfile = (profile: GeminiApiProfile) => {
-    updateSetting('activeGeminiProfileId', profile.id)
-    updateSetting('geminiApiKey', profile.apiKey)
-    setGeminiStatus('idle')
-  }
-
-  const addProfile = (name: string) => {
-    const id = crypto.randomUUID()
-    const newProfile: GeminiApiProfile = { id, name, apiKey: '' }
-    const updated = [...profiles, newProfile]
-    updateSetting('geminiApiProfiles', updated)
-    updateSetting('activeGeminiProfileId', id)
-    updateSetting('geminiApiKey', '')
-    setGeminiStatus('idle')
-  }
-
-  const deleteProfile = (id: string) => {
-    const updated = profiles.filter(p => p.id !== id)
-    updateSetting('geminiApiProfiles', updated)
-    if (activeProfileId === id) {
-      const next = updated[0]
-      if (next) {
-        updateSetting('activeGeminiProfileId', next.id)
-        updateSetting('geminiApiKey', next.apiKey)
-      } else {
-        updateSetting('activeGeminiProfileId', '')
-        updateSetting('geminiApiKey', '')
-      }
-    }
-    setGeminiStatus('idle')
-  }
-
-  const updateProfileApiKey = (key: string) => {
-    updateSetting('geminiApiKey', key)
-    if (activeProfile) {
-      const updated = profiles.map(p => p.id === activeProfile.id ? { ...p, apiKey: key } : p)
-      updateSetting('geminiApiProfiles', updated)
-    }
-  }
-
-  const renameProfile = (id: string, name: string) => {
-    const trimmed = name.trim()
-    if (!trimmed) return
-    const updated = profiles.map(p => p.id === id ? { ...p, name: trimmed } : p)
-    updateSetting('geminiApiProfiles', updated)
-    setEditingProfileId(null)
-  }
-
-  const handleTestGemini = async () => {
-    if (!settings) return
-    if (!settings.geminiApiKey) { toast('請先填入 Gemini API 金鑰', 'error'); return }
-    setTestingGemini(true)
-    try {
-      const result = await window.api.testGemini(settings.geminiApiKey)
-      if (result.ok) { setGeminiStatus('ok'); toast('Gemini API 連線成功', 'success') }
-      else { setGeminiStatus('error'); toast(`Gemini API 連線失敗：${result.error}`, 'error') }
-    } catch { setGeminiStatus('error'); toast('Gemini API 測試發生錯誤', 'error') }
-    setTestingGemini(false)
-  }
-
-  const handleTestOpenai = async () => {
-    if (!settings) return
-    if (!settings.openaiApiKey) { toast('請先填入 OpenAI API 金鑰', 'error'); return }
-    setTestingOpenai(true)
-    try {
-      const result = await window.api.testOpenai(settings.openaiApiKey)
-      if (result.ok) { setOpenaiStatus('ok'); toast('OpenAI API 連線成功', 'success') }
-      else { setOpenaiStatus('error'); toast(`OpenAI API 連線失敗：${result.error}`, 'error') }
-    } catch { setOpenaiStatus('error'); toast('OpenAI API 測試發生錯誤', 'error') }
-    setTestingOpenai(false)
-  }
 
   useEffect(() => {
     if (!settings) return
@@ -346,7 +258,7 @@ export default function Settings() {
     <div className="flex-1 max-w-[1000px] mx-auto w-full px-6 py-10">
       {/* Header */}
       <div className="flex flex-col gap-2 mb-8">
-        <h1 className="text-slate-900 text-4xl font-black leading-tight tracking-tight">VoiceTypePro 設定</h1>
+        <h1 className="text-slate-900 text-4xl font-black leading-tight tracking-tight">VoiceTypeLocal 設定</h1>
         <p className="text-slate-500 text-lg">配置您的語音轉文字與 AI 優化參數，提升生產力。</p>
       </div>
 
@@ -382,7 +294,7 @@ export default function Settings() {
           <ToggleCard
             icon="rocket_launch"
             label="開機自動啟動"
-            description="登入系統時自動啟動 VoiceTypePro"
+            description="登入系統時自動啟動 VoiceTypeLocal"
             checked={settings.launchAtLogin}
             onChange={v => updateSetting('launchAtLogin', v)}
           />
@@ -391,184 +303,75 @@ export default function Settings() {
 
       {tab === 'asr' && (
         <div className="space-y-6">
-          {/* Backend selector */}
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-            <label className="text-sm font-semibold text-slate-700 mb-3 block">語音辨識引擎</label>
-            <div className="flex bg-slate-100 p-1 rounded-lg w-full max-w-md border border-slate-200">
-              {(['local', 'openai', 'gemini'] as const).map(backend => (
-                <button
-                  key={backend}
-                  onClick={() => updateSetting('asrBackend', backend as AsrBackend)}
-                  className={`flex-1 py-2 text-sm font-bold rounded-md transition-all cursor-pointer ${
-                    settings.asrBackend === backend
-                      ? 'bg-white text-primary shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  {{ local: '本地 Whisper', openai: 'OpenAI API', gemini: 'Gemini Flash API' }[backend]}
-                </button>
-              ))}
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+            <div className="flex flex-col gap-1">
+              <h3 className="text-slate-900 text-lg font-bold">本地 Whisper</h3>
+              <p className="text-slate-500 text-sm">使用本機 Whisper 模型進行語音辨識，不送雲端。</p>
             </div>
-            <p className="text-xs text-slate-400 mt-2">
-              切換後下次錄音即生效，不需要重啟。
+            <div className="flex flex-col gap-2">
+              <label className="text-sm font-semibold text-slate-700">Whisper 模型（僅已下載）</label>
+              <select
+                value={selectedModelValue}
+                disabled={downloadedModels.length === 0}
+                onChange={e => updateSetting('whisperModel', e.target.value as WhisperModelName)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
+              >
+                {downloadedModels.length === 0 && (
+                  <option value="">尚未下載任何模型，請先到「模型管理」下載</option>
+                )}
+                {downloadedModels.map(model => (
+                  <option key={model.name} value={model.name}>
+                    {model.label} - {model.hint}
+                  </option>
+                ))}
+              </select>
+              {modelStatus && !modelStatus.selectedModelDownloaded && (
+                <p className="text-xs text-amber-600">目前選擇模型不在已下載清單，請先下載或改選。</p>
+              )}
+            </div>
+            <ToggleCard
+              icon="dns"
+              label="使用 Whisper Server"
+              description="保持模型常駐記憶體，提升連續使用速度"
+              checked={settings.useWhisperServer}
+              onChange={v => updateSetting('useWhisperServer', v)}
+            />
+            <ToggleCard
+              icon="bolt"
+              label="CUDA GPU 加速"
+              description="使用 NVIDIA 顯示卡加速推論，速度可提升 3～10 倍"
+              checked={settings.whisperComputeType === 'cuda'}
+              onChange={v => updateSetting('whisperComputeType', v ? 'cuda' : 'cpu')}
+            />
+            <p className="text-[11px] text-slate-400 -mt-2 ml-1">
+              僅限 Windows + NVIDIA GPU（GTX 1060 以上）+ CUDA Toolkit。不支援時會自動退回 CPU。
             </p>
+            <ToggleCard
+              icon="bedtime"
+              label="閒置自動待機"
+              description="長時間未使用時，自動關閉 Server 降低系統負擔"
+              checked={settings.whisperServerAutoStandby}
+              onChange={v => updateSetting('whisperServerAutoStandby', v)}
+            />
+            <div className="flex flex-col gap-2">
+              <label className="text-sm font-semibold text-slate-700">閒置待機時間</label>
+              <select
+                value={settings.whisperServerIdleTimeoutMinutes}
+                disabled={!settings.whisperServerAutoStandby}
+                onChange={e => updateSetting(
+                  'whisperServerIdleTimeoutMinutes',
+                  Number(e.target.value) as WhisperServerIdleTimeoutMinutes
+                )}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
+              >
+                {whisperServerIdleOptions.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-
-          {/* Local Whisper settings */}
-          {settings.asrBackend === 'local' && (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm font-semibold text-slate-700">Whisper 模型（僅已下載）</label>
-                  <select
-                    value={selectedModelValue}
-                    disabled={downloadedModels.length === 0}
-                    onChange={e => updateSetting('whisperModel', e.target.value as WhisperModelName)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
-                  >
-                    {downloadedModels.length === 0 && (
-                      <option value="">尚未下載任何模型，請先到下方下載</option>
-                    )}
-                    {downloadedModels.map(model => (
-                      <option key={model.name} value={model.name}>
-                        {model.label} - {model.hint}
-                      </option>
-                    ))}
-                  </select>
-                  {modelStatus && !modelStatus.selectedModelDownloaded && (
-                    <p className="text-xs text-amber-600">目前選擇模型不在已下載清單，請先下載或改選。</p>
-                  )}
-                </div>
-                <ToggleCard
-                  icon="dns"
-                  label="使用 Whisper Server"
-                  description="保持模型常駐記憶體，提升連續使用速度"
-                  checked={settings.useWhisperServer}
-                  onChange={v => updateSetting('useWhisperServer', v)}
-                />
-                <ToggleCard
-                  icon="bolt"
-                  label="CUDA GPU 加速"
-                  description="使用 NVIDIA 顯示卡加速推論，速度可提升 3～10 倍"
-                  checked={settings.whisperComputeType === 'cuda'}
-                  onChange={v => updateSetting('whisperComputeType', v ? 'cuda' : 'cpu')}
-                />
-                <p className="text-[11px] text-slate-400 -mt-2 ml-1">
-                  僅限 Windows + NVIDIA GPU（GTX 1060 以上）+ CUDA Toolkit。不支援時會自動退回 CPU。
-                </p>
-                <ToggleCard
-                  icon="bedtime"
-                  label="閒置自動待機"
-                  description="長時間未使用時，自動關閉 Server 降低系統負擔"
-                  checked={settings.whisperServerAutoStandby}
-                  onChange={v => updateSetting('whisperServerAutoStandby', v)}
-                />
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm font-semibold text-slate-700">閒置待機時間</label>
-                  <select
-                    value={settings.whisperServerIdleTimeoutMinutes}
-                    disabled={!settings.whisperServerAutoStandby}
-                    onChange={e => updateSetting(
-                      'whisperServerIdleTimeoutMinutes',
-                      Number(e.target.value) as WhisperServerIdleTimeoutMinutes
-                    )}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
-                  >
-                    {whisperServerIdleOptions.map(option => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-            </div>
-          )}
-
-          {/* OpenAI API settings */}
-          {settings.asrBackend === 'openai' && (
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
-                  <label className="text-sm font-semibold text-slate-700">OpenAI API 金鑰</label>
-                  {openaiStatus === 'ok' && (
-                    <span className="bg-emerald-50 text-emerald-600 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-emerald-200 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                      已連線
-                    </span>
-                  )}
-                  {openaiStatus === 'error' && (
-                    <span className="bg-red-50 text-red-600 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-red-200 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
-                      連線失敗
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="password"
-                    value={settings.openaiApiKey}
-                    onChange={e => updateSetting('openaiApiKey', e.target.value)}
-                    placeholder="sk-..."
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-                  />
-                  <button
-                    onClick={handleTestOpenai}
-                    disabled={testingOpenai}
-                    className="px-5 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
-                  >
-                    {testingOpenai ? '測試中...' : '測試連線'}
-                  </button>
-                </div>
-              </div>
-              <p className="text-xs text-slate-400">
-                使用 OpenAI Whisper API (whisper-1) 進行雲端語音辨識，需要網路連線。
-              </p>
-            </div>
-          )}
-
-          {/* Gemini API settings */}
-          {settings.asrBackend === 'gemini' && (
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
-                  <label className="text-sm font-semibold text-slate-700">Gemini API 金鑰</label>
-                  {!!settings.geminiApiKey && (
-                    <span className="bg-emerald-50 text-emerald-600 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-emerald-200 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                      已設定
-                    </span>
-                  )}
-                  {!settings.geminiApiKey && (
-                    <span className="bg-amber-50 text-amber-700 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-amber-200 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                      未設定
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="password"
-                    value={settings.geminiApiKey}
-                    onChange={e => updateSetting('geminiApiKey', e.target.value)}
-                    placeholder="AIza..."
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-                  />
-                  <button
-                    onClick={handleTestGemini}
-                    disabled={testingGemini}
-                    className="px-5 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
-                  >
-                    {testingGemini ? '測試中...' : '測試連線'}
-                  </button>
-                </div>
-              </div>
-              <p className="text-xs text-slate-400">
-                會將音訊送至 Gemini Flash API 進行語音轉文字，並沿用同一把 Gemini 金鑰。
-              </p>
-            </div>
-          )}
         </div>
       )}
 
@@ -591,182 +394,8 @@ export default function Settings() {
           </div>
 
           <div className={settings.isLLMCorrectionEnabled ? '' : 'llm-disabled-overlay'}>
-            {/* API Profiles & Key */}
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 mb-6">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <h3 className="text-slate-900 text-lg font-bold">API 帳號</h3>
-                  {geminiStatus === 'ok' && (
-                    <span className="bg-emerald-50 text-emerald-600 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-emerald-200 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                      已連線
-                    </span>
-                  )}
-                  {geminiStatus === 'error' && (
-                    <span className="bg-red-50 text-red-600 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-wider border border-red-200 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
-                      連線失敗
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Profile Selector */}
-              <div className="flex flex-col gap-3">
-                <div className="flex items-center gap-2">
-                  <select
-                    value={activeProfileId}
-                    onChange={e => {
-                      const p = profiles.find(pr => pr.id === e.target.value)
-                      if (p) switchProfile(p)
-                    }}
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-bold text-slate-700 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none cursor-pointer"
-                  >
-                    {profiles.length === 0 && <option value="">尚未建立帳號</option>}
-                    {profiles.map(p => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                  {activeProfile && editingProfileId !== activeProfile.id && (
-                    <button
-                      onClick={() => { setEditingProfileId(activeProfile.id); setEditingProfileName(activeProfile.name) }}
-                      title="重新命名"
-                      className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">edit</span>
-                    </button>
-                  )}
-                  {activeProfile && (
-                    <button
-                      onClick={() => { if (confirm(`刪除帳號「${activeProfile.name}」？`)) deleteProfile(activeProfile.id) }}
-                      title="刪除帳號"
-                      className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">delete</span>
-                    </button>
-                  )}
-                  {addingProfile ? (
-                    <form
-                      className="flex items-center gap-1"
-                      onSubmit={e => {
-                        e.preventDefault()
-                        const name = newProfileName.trim()
-                        if (name) { addProfile(name); setNewProfileName(''); setAddingProfile(false) }
-                      }}
-                    >
-                      <input
-                        autoFocus
-                        value={newProfileName}
-                        onChange={e => setNewProfileName(e.target.value)}
-                        onBlur={() => { if (!newProfileName.trim()) setAddingProfile(false) }}
-                        placeholder="帳號名稱"
-                        className="w-28 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
-                      />
-                      <button type="submit" className="p-2 text-primary hover:bg-primary/10 rounded-lg cursor-pointer">
-                        <span className="material-symbols-outlined text-[18px]">check</span>
-                      </button>
-                    </form>
-                  ) : (
-                    <button
-                      onClick={() => setAddingProfile(true)}
-                      title="新增帳號"
-                      className="p-2 text-slate-400 hover:text-primary hover:bg-primary/5 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">add</span>
-                    </button>
-                  )}
-                </div>
-                {editingProfileId && activeProfile && editingProfileId === activeProfile.id && (
-                  <form
-                    className="flex items-center gap-2"
-                    onSubmit={e => { e.preventDefault(); renameProfile(activeProfile.id, editingProfileName) }}
-                  >
-                    <input
-                      autoFocus
-                      value={editingProfileName}
-                      onChange={e => setEditingProfileName(e.target.value)}
-                      onBlur={() => renameProfile(activeProfile.id, editingProfileName)}
-                      onKeyDown={e => { if (e.key === 'Escape') setEditingProfileId(null) }}
-                      placeholder="新名稱"
-                      className="flex-1 px-3 py-2 text-sm border border-primary rounded-lg bg-white focus:ring-2 focus:ring-primary/20 outline-none"
-                    />
-                    <button type="submit" className="px-3 py-2 text-sm font-bold text-white bg-primary rounded-lg hover:bg-primary/90 cursor-pointer">
-                      儲存
-                    </button>
-                    <button type="button" onClick={() => setEditingProfileId(null)} className="px-3 py-2 text-sm font-bold text-slate-500 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer">
-                      取消
-                    </button>
-                  </form>
-                )}
-              </div>
-
-              {/* API Key for active profile */}
-              {profiles.length > 0 && activeProfile && (
-                <div className="flex flex-col gap-2">
-                  <label className="text-sm font-semibold text-slate-700">API 金鑰</label>
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <div className="relative flex-1">
-                      <input
-                        type={showApiKey ? 'text' : 'password'}
-                        value={settings.geminiApiKey}
-                        onChange={e => updateProfileApiKey(e.target.value)}
-                        placeholder="AIza..."
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-slate-900 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all pr-12"
-                      />
-                      <button
-                        onClick={() => setShowApiKey(!showApiKey)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[20px]">
-                          {showApiKey ? 'visibility_off' : 'visibility'}
-                        </span>
-                      </button>
-                    </div>
-                    <button
-                      onClick={handleTestGemini}
-                      disabled={testingGemini}
-                      className="px-5 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
-                    >
-                      {testingGemini ? '測試中...' : '測試連線'}
-                    </button>
-                  </div>
-                  <p className="text-xs text-slate-400 mt-1 italic">金鑰將進行端對端加密儲存。</p>
-                </div>
-              )}
-
-              {/* No profiles hint */}
-              {profiles.length === 0 && (
-                <p className="text-sm text-slate-400 italic">點擊「新增帳號」建立您的第一個 API 帳號（例如 Free、Paid）。</p>
-              )}
-
-              {/* LLM Model Selector */}
-              <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
-                <label className="text-sm font-semibold text-slate-700">校正模型</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {([
-                    { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite', desc: '最快最便宜' },
-                    { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', desc: '性價比最佳' },
-                    { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', desc: '最強但較貴' },
-                    { value: 'gemma-4-31b-it', label: 'Gemma 4 31B', desc: '開源大模型' },
-                    { value: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE', desc: '開源中型' },
-                  ] as const).map(m => (
-                    <button
-                      key={m.value}
-                      onClick={() => updateSetting('llmModel', m.value)}
-                      className={`flex flex-col items-start p-3 rounded-lg border text-left transition-all cursor-pointer ${
-                        settings.llmModel === m.value
-                          ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
-                          : 'border-slate-200 bg-slate-50 hover:border-slate-300'
-                      }`}
-                    >
-                      <span className={`text-sm font-bold ${settings.llmModel === m.value ? 'text-primary' : 'text-slate-700'}`}>
-                        {m.label}
-                      </span>
-                      <span className="text-xs text-slate-400">{m.desc}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div className="mb-6">
+              <LocalModelPanel />
             </div>
 
             {/* Feature Toggles Grid */}

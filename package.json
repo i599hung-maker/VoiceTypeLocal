@@ -1,7 +1,8 @@
 {
   "name": "voicetypepro",
+  "productName": "VoiceTypeLocal",
   "version": "1.0.0",
-  "description": "VoiceTypePro - 語音輸入助手",
+  "description": "VoiceTypeLocal - 本地語音輸入助手",
   "main": "out/main/index.cjs",
   "scripts": {
     "dev": "node scripts/electron-vite-safe.cjs dev",
@@ -9,7 +10,7 @@
     "preview": "node scripts/electron-vite-safe.cjs preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "pack:mac": "electron-vite build && electron-builder --mac --dir && hdiutil create -volname VoiceTypePro -srcfolder dist/mac-arm64/VoiceTypePro.app -ov -format UDZO dist/VoiceTypePro-1.0.0-arm64.dmg",
+    "pack:mac": "electron-vite build && electron-builder --mac --dir && hdiutil create -volname VoiceTypeLocal -srcfolder dist/mac-arm64/VoiceTypeLocal.app -ov -format UDZO dist/VoiceTypeLocal-1.0.0-arm64.dmg",
     "pack:win": "electron-vite build && electron-builder --win"
   },
   "repository": {
@@ -28,6 +29,7 @@
     "@nut-tree-fork/nut-js": "^4.2.6",
     "electron-store": "^8.2.0",
     "electron-vite": "^5.0.0",
+    "node-llama-cpp": "^3.18.1",
     "node-record-lpcm16": "^1.0.1",
     "opencc-js": "^1.0.5",
     "react": "^19.2.4",

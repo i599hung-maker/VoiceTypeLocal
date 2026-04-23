@@ -14,7 +14,6 @@ const WHISPER_SERVER_INFERENCE_TIMEOUT_MS = 120_000
 const WHISPER_SERVER_HOST = '127.0.0.1'
 
 type WhisperServerSettingKey =
-  | 'asrBackend'
   | 'useWhisperServer'
   | 'whisperModel'
   | 'whisperComputeType'
@@ -81,7 +80,7 @@ export class WhisperServerManager {
   onSettingsChanged(settings: AppSettingsData, changedKey: WhisperServerSettingKey): void {
     this.applyIdleSettings(settings)
 
-    if (settings.asrBackend !== 'local' || !settings.useWhisperServer) {
+    if (!settings.useWhisperServer) {
       void this.stopServer('setting-disabled').catch(error => {
         console.error('VoiceTypePro: failed to stop Whisper Server:', error)
       })

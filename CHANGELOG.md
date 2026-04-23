@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased] - 2026-04-23 17:57
+
+### Snapshot（現況）
+- VoiceTypeLocal：本地語音輸入助手，appId `com.voicetypelocal.app`
+- ASR：本地 Whisper (base / small / medium / large-v3-turbo)，支援 whisper-server 常駐模式與 idle 自動 standby
+- LLM 校正：本地 node-llama-cpp 推論，使用 Gemma 4 E4B (Q8_0) 模型
+- 自訂 Prompt presets：多組切換、新增、改名、刪除
+- 本地模型管理面板（LocalModelPanel）：偵測 / 下載模型檔
+- 打包：electron-builder，`asarUnpack` 已設定 node-llama-cpp native binding
+- macOS 產物：`dist/VoiceTypeLocal-1.0.0-arm64.dmg`（約 180 MB，ad-hoc 簽章）
+
 ## [Unreleased] - 2026-04-10 17:50
 
 ### Changed（變更）

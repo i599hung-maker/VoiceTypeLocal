@@ -1,5 +1,5 @@
 import { ipcMain, BrowserWindow, app, shell, systemPreferences } from 'electron'
-import { IPC } from '../shared/types'
+import { IPC, LOCAL_LLM_MODEL_ID } from '../shared/types'
 import type {
   DictionaryEntry,
   AppSettingsData,
@@ -12,9 +12,13 @@ import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
 import { WhisperServerManager } from './transcription/whisper-server'
-import { correctTranscription } from './llm/gemini'
-import { transcribeWithOpenAI } from './transcription/openai-whisper'
-import { transcribeWithGemini } from './transcription/gemini-asr'
+import { correctTranscriptionLocal, onLocalModelFileChanged } from './llm/local-llm'
+import {
+  getLocalLLMStatus,
+  downloadLocalLLMModel,
+  cancelLocalLLMDownload,
+  deleteLocalLLMModel
+} from './llm/model-manager'
 import { pasteText } from './paster'
 
 interface RegisterIpcHandlersOptions {
@@ -283,38 +287,21 @@ export function registerIpcHandlers(
     return buildModelStatus()
   })
 
-  // --- API Test ---
-  ipcMain.handle(IPC.TEST_GEMINI, async (_event, apiKey: string) => {
-    try {
-      const model = store.getSettings().llmModel || 'gemini-2.0-flash-lite'
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
-          generationConfig: { maxOutputTokens: 5 }
-        }),
-        signal: AbortSignal.timeout(10000)
-      })
-      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
-      return { ok: true }
-    } catch (e) {
-      return { ok: false, error: String(e) }
-    }
+  // --- Local LLM (Gemma 4 E4B) ---
+  ipcMain.handle(IPC.LOCAL_LLM_STATUS, () => getLocalLLMStatus())
+
+  ipcMain.handle(IPC.LOCAL_LLM_DOWNLOAD, async () => {
+    return downloadLocalLLMModel()
   })
 
-  ipcMain.handle(IPC.TEST_OPENAI, async (_event, apiKey: string) => {
-    try {
-      const res = await fetch('https://api.openai.com/v1/models/whisper-1', {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(10000)
-      })
-      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
-      return { ok: true }
-    } catch (e) {
-      return { ok: false, error: String(e) }
-    }
+  ipcMain.handle(IPC.LOCAL_LLM_CANCEL_DOWNLOAD, () => {
+    cancelLocalLLMDownload()
+    return getLocalLLMStatus()
+  })
+
+  ipcMain.handle(IPC.LOCAL_LLM_DELETE, () => {
+    onLocalModelFileChanged()
+    return deleteLocalLLMModel()
   })
 
   // --- App ---
@@ -359,37 +346,22 @@ async function handleStopRecording(
 
     const asrStart = Date.now()
 
-    if (settings.asrBackend === 'openai') {
-      if (!settings.openaiApiKey) {
-        throw new Error('請先在設定中填入 OpenAI API 金鑰。')
-      }
-      rawText = await transcribeWithOpenAI(wavBuffer, settings.openaiApiKey)
-      modelLabel = 'openai-whisper-1'
-    } else if (settings.asrBackend === 'gemini') {
-      if (!settings.geminiApiKey) {
-        throw new Error('請先在設定中填入 Gemini API 金鑰。')
-      }
-      const geminiWavBuffer = whisperManager.toWhisperWav(samples, sampleRateHz)
-      rawText = await transcribeWithGemini(geminiWavBuffer, settings.geminiApiKey)
-      modelLabel = 'gemini-2.5-flash-asr'
+    const modelPath = whisperManager.requireModelPath(
+      settings.customModelFolder || undefined,
+      settings.whisperModel
+    )
+
+    if (settings.useWhisperServer) {
+      const whisperWavBuffer = whisperManager.toWhisperWav(samples, sampleRateHz)
+      rawText = await whisperServerManager.transcribe(whisperWavBuffer, modelPath, settings)
+      modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}-server`
     } else {
-      const modelPath = whisperManager.requireModelPath(
+      await whisperManager.loadModel(
         settings.customModelFolder || undefined,
         settings.whisperModel
       )
-
-      if (settings.useWhisperServer) {
-        const whisperWavBuffer = whisperManager.toWhisperWav(samples, sampleRateHz)
-        rawText = await whisperServerManager.transcribe(whisperWavBuffer, modelPath, settings)
-        modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}-server`
-      } else {
-        await whisperManager.loadModel(
-          settings.customModelFolder || undefined,
-          settings.whisperModel
-        )
-        rawText = await whisperManager.transcribe(samples, sampleRateHz, settings.whisperComputeType)
-        modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}`
-      }
+      rawText = await whisperManager.transcribe(samples, sampleRateHz, settings.whisperComputeType)
+      modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}`
     }
 
     const asrMs = Date.now() - asrStart
@@ -403,13 +375,17 @@ async function handleStopRecording(
       return
     }
 
-    // LLM correction
+    // LLM correction (fully local via Gemma 4 E4B).
+    // Skip for pure non-CJK input (e.g. English) — Whisper already outputs
+    // well-punctuated English, and the correction prompt is tuned for Chinese
+    // so it risks translating or degrading the text.
     let correctedText = rawText
     let llmMs: number | null = null
-    if (settings.isLLMCorrectionEnabled) {
+    const hasCJK = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(rawText)
+    if (settings.isLLMCorrectionEnabled && hasCJK) {
       const llmStart = Date.now()
       const dictionary = store.getDictionary()
-      correctedText = await correctTranscription(rawText, settings, dictionary)
+      correctedText = await correctTranscriptionLocal(rawText, settings, dictionary)
       llmMs = Date.now() - llmStart
     }
 
@@ -420,7 +396,7 @@ async function handleStopRecording(
     }
 
     // Save history with audio
-    const llmModelUsed = settings.isLLMCorrectionEnabled ? (settings.llmModel || 'gemini-2.0-flash-lite') : null
+    const llmModelUsed = settings.isLLMCorrectionEnabled ? LOCAL_LLM_MODEL_ID : null
     await store.addHistory(rawText, correctedText, durationSeconds, wavBuffer, modelLabel, timing, llmModelUsed)
 
     // Auto-paste

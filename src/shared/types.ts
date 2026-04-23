@@ -2,24 +2,10 @@
 
 export type WhisperModelName = 'base' | 'small' | 'medium' | 'large-v3-turbo'
 export type WhisperComputeType = 'cpu' | 'cuda'
-export type AsrBackend = 'local' | 'openai' | 'gemini'
 export type WhisperServerIdleTimeoutMinutes = 15 | 30 | 60 | 120 | 180
 
-export type LLMModel = 'gemini-2.0-flash-lite' | 'gemini-2.0-flash' | 'gemini-2.5-flash' | 'gemma-4-31b-it' | 'gemma-4-26b-a4b-it'
-
-export const LLM_MODEL_OPTIONS: { value: LLMModel; label: string; description: string }[] = [
-  { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite', description: '最快最便宜' },
-  { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', description: '性價比最佳' },
-  { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', description: '最強但較貴' },
-  { value: 'gemma-4-31b-it', label: 'Gemma 4 31B', description: '開源大模型' },
-  { value: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE', description: '開源中型' },
-]
-
-export interface GeminiApiProfile {
-  id: string
-  name: string
-  apiKey: string
-}
+export const LOCAL_LLM_MODEL_ID = 'gemma-4-E4B-it-Q8_0'
+export const LOCAL_LLM_MODEL_LABEL = 'Gemma 4 E4B (Q8_0)'
 
 export interface CustomPromptPreset {
   id: string
@@ -28,11 +14,7 @@ export interface CustomPromptPreset {
 }
 
 export interface AppSettingsData {
-  // Gemini LLM
-  geminiApiKey: string
-  llmModel: LLMModel
-  geminiApiProfiles: GeminiApiProfile[]
-  activeGeminiProfileId: string
+  // LLM correction (fully local via Gemma 4 E4B)
   isLLMCorrectionEnabled: boolean
   autoPunctuation: boolean
   removeFillerWords: boolean
@@ -44,12 +26,10 @@ export interface AppSettingsData {
   customPromptPresets: CustomPromptPreset[]
   activeCustomPromptPresetId: string
 
-  // ASR
-  asrBackend: AsrBackend
+  // ASR (local Whisper only)
   whisperModel: WhisperModelName
   whisperComputeType: WhisperComputeType
   customModelFolder: string // empty string = use default
-  openaiApiKey: string
   useWhisperServer: boolean
   whisperServerAutoStandby: boolean
   whisperServerIdleTimeoutMinutes: WhisperServerIdleTimeoutMinutes
@@ -63,10 +43,6 @@ export interface AppSettingsData {
 }
 
 export const DEFAULT_SETTINGS: AppSettingsData = {
-  geminiApiKey: '',
-  llmModel: 'gemini-2.0-flash-lite',
-  geminiApiProfiles: [],
-  activeGeminiProfileId: '',
   isLLMCorrectionEnabled: true,
   autoPunctuation: true,
   removeFillerWords: true,
@@ -77,11 +53,9 @@ export const DEFAULT_SETTINGS: AppSettingsData = {
   customPrompt: '',
   customPromptPresets: [],
   activeCustomPromptPresetId: '',
-  asrBackend: 'local',
   whisperModel: 'small',
   whisperComputeType: 'cpu',
   customModelFolder: '',
-  openaiApiKey: '',
   useWhisperServer: true,
   whisperServerAutoStandby: true,
   whisperServerIdleTimeoutMinutes: 30,
@@ -134,6 +108,22 @@ export interface WhisperModelProgress {
   progress: number
 }
 
+export type LocalLLMStatusState =
+  | 'not-downloaded'
+  | 'downloading'
+  | 'ready'
+  | 'loading'
+  | 'error'
+
+export interface LocalLLMStatus {
+  state: LocalLLMStatusState
+  progress?: number // 0-100 when downloading
+  bytesDownloaded?: number
+  bytesTotal?: number
+  modelPath: string
+  error?: string
+}
+
 // IPC channel names
 export const IPC = {
   // Settings
@@ -164,15 +154,18 @@ export const IPC = {
   TRANSCRIPTION_RESULT: 'transcription:result',
   TRANSCRIPTION_ERROR: 'transcription:error',
 
-  // Model
+  // Whisper model
   MODEL_STATUS: 'model:status',
   MODEL_DOWNLOAD: 'model:download',
   MODEL_DELETE: 'model:delete',
   MODEL_PROGRESS: 'model:progress',
 
-  // API test
-  TEST_GEMINI: 'api:test-gemini',
-  TEST_OPENAI: 'api:test-openai',
+  // Local LLM (Gemma 4 E4B)
+  LOCAL_LLM_STATUS: 'local-llm:status',
+  LOCAL_LLM_DOWNLOAD: 'local-llm:download',
+  LOCAL_LLM_CANCEL_DOWNLOAD: 'local-llm:cancel-download',
+  LOCAL_LLM_DELETE: 'local-llm:delete',
+  LOCAL_LLM_PROGRESS: 'local-llm:progress',
 
   // App
   GET_APP_INFO: 'app:info',

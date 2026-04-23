@@ -55,12 +55,19 @@ export class StoreManager {
   // --- Settings ---
 
   getSettings(): AppSettingsData {
-    const current = this.store.get('settings')
-    const merged: AppSettingsData = { ...DEFAULT_SETTINGS, ...current }
+    const raw = (this.store.get('settings') ?? {}) as Record<string, unknown>
 
-    // Migrate Gemma 3 model IDs to Gemma 4
-    if (merged.llmModel === 'gemma-3-27b-it') merged.llmModel = 'gemma-4-31b-it'
-    if (merged.llmModel === 'gemma-3-12b-it') merged.llmModel = 'gemma-4-26b-a4b-it'
+    // Keep only fields that still exist in AppSettingsData (drops legacy
+    // cloud fields such as geminiApiKey / openaiApiKey / llmModel / asrBackend
+    // / geminiApiProfiles / activeGeminiProfileId from older installs).
+    const cleaned: Partial<AppSettingsData> = {}
+    for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof AppSettingsData)[]) {
+      if (key in raw) {
+        ;(cleaned as Record<string, unknown>)[key] = raw[key]
+      }
+    }
+
+    const merged: AppSettingsData = { ...DEFAULT_SETTINGS, ...cleaned }
 
     // Migrate old single customPrompt to presets array
     if (merged.customPrompt && merged.customPromptPresets.length === 0) {

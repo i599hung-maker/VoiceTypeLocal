@@ -1,6 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/types'
-import type { WhisperModelName, WhisperModelProgress, WhisperModelStatus } from '../shared/types'
+import type {
+  WhisperModelName,
+  WhisperModelProgress,
+  WhisperModelStatus,
+  LocalLLMStatus
+} from '../shared/types'
 
 const api = {
   platform: process.platform,
@@ -27,14 +32,16 @@ const api = {
   stopRecording: () => ipcRenderer.invoke(IPC.STOP_RECORDING),
   cancelRecording: () => ipcRenderer.invoke(IPC.CANCEL_RECORDING),
 
-  // Model
+  // Whisper model
   getModelStatus: (): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_STATUS),
   downloadModel: (model: WhisperModelName): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_DOWNLOAD, model),
   deleteModel: (model: WhisperModelName): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_DELETE, model),
 
-  // API test
-  testGemini: (apiKey: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke(IPC.TEST_GEMINI, apiKey),
-  testOpenai: (apiKey: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke(IPC.TEST_OPENAI, apiKey),
+  // Local LLM (Gemma 4 E4B)
+  getLocalLLMStatus: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_STATUS),
+  downloadLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DOWNLOAD),
+  cancelLocalLLMDownload: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_CANCEL_DOWNLOAD),
+  deleteLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DELETE),
 
   // App
   getAppInfo: () => ipcRenderer.invoke(IPC.GET_APP_INFO),
@@ -63,6 +70,11 @@ const api = {
     const listener = (_event: unknown, progress: WhisperModelProgress) => callback(progress)
     ipcRenderer.on(IPC.MODEL_PROGRESS, listener)
     return () => ipcRenderer.removeListener(IPC.MODEL_PROGRESS, listener)
+  },
+  onLocalLLMProgress: (callback: (status: LocalLLMStatus) => void) => {
+    const listener = (_event: unknown, status: LocalLLMStatus) => callback(status)
+    ipcRenderer.on(IPC.LOCAL_LLM_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(IPC.LOCAL_LLM_PROGRESS, listener)
   },
   onAudioLevel: (callback: (level: number) => void) => {
     const listener = (_event: unknown, level: number) => callback(level)

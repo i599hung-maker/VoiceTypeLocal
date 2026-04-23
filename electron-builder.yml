@@ -23,6 +23,7 @@ files:
 asarUnpack:
   - node_modules/node-llama-cpp/**
   - node_modules/@node-llama-cpp/**
+  - node_modules/whisper-node/**
 extraResources:
   - from: models/
     to: models/

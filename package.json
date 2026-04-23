@@ -10,7 +10,8 @@
     "preview": "node scripts/electron-vite-safe.cjs preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "pack:mac": "electron-vite build && electron-builder --mac --dir && hdiutil create -volname VoiceTypeLocal -srcfolder dist/mac-arm64/VoiceTypeLocal.app -ov -format UDZO dist/VoiceTypeLocal-1.0.0-arm64.dmg",
+    "build:whisper": "make -C node_modules/whisper-node/lib/whisper.cpp server",
+    "pack:mac": "npm run build:whisper && electron-vite build && electron-builder --mac --dir && hdiutil create -volname VoiceTypeLocal -srcfolder dist/mac-arm64/VoiceTypeLocal.app -ov -format UDZO dist/VoiceTypeLocal-1.0.0-arm64.dmg",
     "pack:win": "electron-vite build && electron-builder --win"
   },
   "repository": {

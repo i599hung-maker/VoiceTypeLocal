@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-04-23 18:03
+
+### Fixed（修正）
+- 修正打包後 app 顯示「找不到 whisper.cpp server 執行檔」：
+  - `pack:mac` 新增 `build:whisper` 前置步驟，自動 `make server` 編譯 whisper.cpp binary
+  - `electron-builder.yml` 的 `asarUnpack` 加入 `node_modules/whisper-node/**`，讓 native binary 可從 asar 外部執行
+
 ## [Unreleased] - 2026-04-23 17:57
 
 ### Snapshot（現況）

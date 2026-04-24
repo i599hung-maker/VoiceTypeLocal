@@ -27,6 +27,7 @@ import {
   deleteLocalLLMModel
 } from './llm/model-manager'
 import { pasteText } from './paster'
+import { getComputeDiagnostics } from './compute-diagnostics'
 
 interface RegisterIpcHandlersOptions {
   onTriggerHotkeyChanged?: (hotkey: string) => void
@@ -316,6 +317,9 @@ export function registerIpcHandlers(
     onLocalModelFileChanged()
     return deleteLocalLLMModel()
   })
+  ipcMain.handle(IPC.COMPUTE_DIAGNOSTICS, () => {
+    return getComputeDiagnostics(store.getSettings(), whisperServerManager)
+  })
 
   // --- File transcription (upload audio/video file) ---
   ipcMain.handle(IPC.FILE_TRANSCRIBE_PICK, async (): Promise<FileTranscribePickResult | null> => {
@@ -403,6 +407,10 @@ export function registerIpcHandlers(
     version: app.getVersion(),
     platform: process.platform
   }))
+  ipcMain.handle(IPC.RESTART_APP, () => {
+    app.relaunch()
+    app.quit()
+  })
 
   return {
     toggleRecording: async () => {

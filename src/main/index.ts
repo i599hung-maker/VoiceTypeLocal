@@ -7,6 +7,7 @@ import { WhisperManager } from './transcription/whisper'
 import { WhisperServerManager } from './transcription/whisper-server'
 import { registerIpcHandlers } from './ipc'
 import { IPC } from '../shared/types'
+import { onLocalLlmConfigChanged } from './llm/local-llm'
 
 const electronModule = electron as unknown
 if (
@@ -212,6 +213,7 @@ function registerGlobalShortcut(accelerator: string, toggleRecording: () => Prom
 }
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(null)
   // Ensure Dock icon is visible on macOS
   if (process.platform === 'darwin' && app.dock) {
     app.dock.show()
@@ -278,6 +280,9 @@ app.whenReady().then(() => {
           key === 'whisperServerIdleTimeoutMinutes'
         ) {
           whisperServerManager.onSettingsChanged(settings, key)
+        }
+        if (key === 'whisperComputeType') {
+          onLocalLlmConfigChanged()
         }
       }
     }

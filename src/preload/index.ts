@@ -7,6 +7,7 @@ import type {
   FileTranscribeProgress,
   FileTranscribeStartResult,
   FileTranscriptionRecord,
+  ComputeDiagnostics,
   WhisperModelName,
   WhisperModelProgress,
   WhisperModelStatus,
@@ -48,6 +49,7 @@ const api = {
   downloadLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DOWNLOAD),
   cancelLocalLLMDownload: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_CANCEL_DOWNLOAD),
   deleteLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DELETE),
+  getComputeDiagnostics: (): Promise<ComputeDiagnostics> => ipcRenderer.invoke(IPC.COMPUTE_DIAGNOSTICS),
 
   // File transcription
   pickFileToTranscribe: (): Promise<FileTranscribePickResult | null> =>
@@ -84,6 +86,7 @@ const api = {
 
   // App
   getAppInfo: () => ipcRenderer.invoke(IPC.GET_APP_INFO),
+  restartApp: (): Promise<void> => ipcRenderer.invoke(IPC.RESTART_APP),
 
   // Overlay interaction
   overlayMouseEnter: () => ipcRenderer.send(IPC.OVERLAY_MOUSE_ENTER),

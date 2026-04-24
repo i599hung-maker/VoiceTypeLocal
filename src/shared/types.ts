@@ -211,6 +211,48 @@ export interface LocalLLMStatus {
   error?: string
 }
 
+export interface ComputeRuntimeStatus {
+  active: boolean
+  effectiveComputeType: WhisperComputeType | null
+  binaryPath: string | null
+}
+
+export interface WhisperComputeDiagnostics {
+  requestedComputeType: WhisperComputeType
+  mainBinaryPath: string
+  mainBinaryVariant: 'cpu' | 'cuda' | 'legacy'
+  mainEffectiveComputeType: WhisperComputeType
+  serverBinaryPath: string
+  serverBinaryVariant: 'cpu' | 'cuda' | 'legacy'
+  serverEffectiveComputeType: WhisperComputeType
+  runtime: ComputeRuntimeStatus
+}
+
+export interface LocalLlmComputeDiagnostics {
+  requestedComputeType: WhisperComputeType
+  gpuLayers: 'max' | 0
+  modelDownloaded: boolean
+  modelPath: string
+  lastBuildGpu: string | null
+  lastBuildPath: string | null
+  buildMatchesRequested: boolean
+  runtime: {
+    loaded: boolean
+    effectiveComputeType: WhisperComputeType | null
+  }
+}
+
+export interface ComputeDiagnostics {
+  platform: string
+  requestedComputeType: WhisperComputeType
+  nvidiaDriverPresent: boolean
+  cudaLikelyActive: boolean
+  needsReload: boolean
+  summary: string
+  whisper: WhisperComputeDiagnostics
+  localLlm: LocalLlmComputeDiagnostics
+}
+
 // IPC channel names
 export const IPC = {
   // Settings
@@ -253,6 +295,7 @@ export const IPC = {
   LOCAL_LLM_CANCEL_DOWNLOAD: 'local-llm:cancel-download',
   LOCAL_LLM_DELETE: 'local-llm:delete',
   LOCAL_LLM_PROGRESS: 'local-llm:progress',
+  COMPUTE_DIAGNOSTICS: 'compute:diagnostics',
 
   // File transcription (upload audio/video)
   FILE_TRANSCRIBE_PICK: 'file-transcribe:pick',
@@ -269,6 +312,7 @@ export const IPC = {
 
   // App
   GET_APP_INFO: 'app:info',
+  RESTART_APP: 'app:restart',
 
   // Overlay interaction
   OVERLAY_MOUSE_ENTER: 'overlay:mouse-enter',

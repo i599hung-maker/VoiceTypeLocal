@@ -1,3 +1,4 @@
+import { join } from 'path'
 import { describe, expect, it } from 'vitest'
 import { getBinaryPathCandidates } from '../../src/main/runtime-paths'
 
@@ -12,10 +13,10 @@ describe('getBinaryPathCandidates', () => {
     })
 
     expect(candidates[0]).toBe(
-      '/Applications/VoiceTypeLocal.app/Contents/Resources/app.asar.unpacked/node_modules/whisper-node/lib/whisper.cpp/server'
+      join('/Applications/VoiceTypeLocal.app/Contents/Resources', 'app.asar.unpacked', 'node_modules/whisper-node/lib/whisper.cpp/server')
     )
     expect(candidates).toContain(
-      '/Applications/VoiceTypeLocal.app/Contents/Resources/node_modules/whisper-node/lib/whisper.cpp/server'
+      join('/Applications/VoiceTypeLocal.app/Contents/Resources', 'node_modules/whisper-node/lib/whisper.cpp/server')
     )
   })
 
@@ -29,7 +30,7 @@ describe('getBinaryPathCandidates', () => {
     })
 
     expect(candidates).toEqual([
-      '/Users/jared/VoiceTypeLocal/node_modules/whisper-node/lib/whisper.cpp/main'
+      join('/Users/jared/VoiceTypeLocal', 'node_modules/whisper-node/lib/whisper.cpp/main')
     ])
   })
 })

@@ -16,3 +16,6 @@ models/
 
 # Worktrees
 .worktrees/
+
+# Local build artifacts
+Voicetypepro的resources/

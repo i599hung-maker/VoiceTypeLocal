@@ -1,6 +1,6 @@
 import { join } from 'path'
 
-type BinaryPathContext = {
+export type BinaryPathContext = {
   appPath: string
   baseDir: string
   cwd: string

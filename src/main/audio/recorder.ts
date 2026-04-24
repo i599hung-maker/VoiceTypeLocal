@@ -1,15 +1,21 @@
 import record from 'node-record-lpcm16'
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'child_process'
 import { dirname, join } from 'path'
 import { existsSync } from 'fs'
+import { Readable } from 'stream'
 import { app } from 'electron'
 
 type RecorderBackend = string
 
+interface RecordingHandle {
+  stream(): Readable
+  stop(): void
+}
+
 export class AudioRecorder {
   private static resolvedRecorderBackend: RecorderBackend | null = null
   private static resolvedCaptureSampleRateHz: number | null = null
-  private recording: ReturnType<typeof record.record> | null = null
+  private recording: RecordingHandle | null = null
   private audioChunks: Buffer[] = []
   private startTime: number = 0
   private captureSampleRateHz: number = 16000
@@ -116,6 +122,31 @@ export class AudioRecorder {
     return 16000
   }
 
+  private startWindowsSox(sampleRateHz: number): RecordingHandle {
+    const args = [
+      '-t', 'waveaudio', '-d',
+      '--no-show-progress',
+      '-c', '1',
+      '-r', String(sampleRateHz),
+      '-b', '16',
+      '-e', 'signed-integer',
+      '-t', 'raw',
+      '-'
+    ]
+    const cp: ChildProcessWithoutNullStreams = spawn('sox', args, { stdio: 'pipe' })
+    const out = cp.stdout
+    cp.on('close', code => {
+      if (code !== 0 && code !== null) {
+        out.emit('error', new Error(`sox exited with code ${code}`))
+      }
+    })
+    cp.on('error', err => out.emit('error', err))
+    return {
+      stream: () => out,
+      stop: () => { try { cp.kill() } catch { /* ignore */ } }
+    }
+  }
+
   startRecording(): Promise<void> {
     this.audioChunks = []
     this.startTime = 0
@@ -132,12 +163,16 @@ export class AudioRecorder {
     this.captureSampleRateHz = AudioRecorder.resolvedCaptureSampleRateHz ?? 16000
 
     try {
-      this.recording = record.record({
-        sampleRate: this.captureSampleRateHz,
-        channels: 1,
-        audioType: 'raw',
-        recorder: recorderBackend
-      })
+      if (process.platform === 'win32' && recorderBackend === 'sox') {
+        this.recording = this.startWindowsSox(this.captureSampleRateHz)
+      } else {
+        this.recording = record.record({
+          sampleRate: this.captureSampleRateHz,
+          channels: 1,
+          audioType: 'raw',
+          recorder: recorderBackend
+        }) as unknown as RecordingHandle
+      }
     } catch (error) {
       throw new Error(`無法啟動錄音：${String(error)}`)
     }

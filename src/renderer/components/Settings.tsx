@@ -6,7 +6,8 @@ import type {
   WhisperServerIdleTimeoutMinutes,
   WhisperModelStatus,
   WhisperModelStatusItem,
-  CustomPromptPreset
+  CustomPromptPreset,
+  ComputeDiagnostics
 } from '../../shared/types'
 import { WHISPER_MODELS } from '../../shared/whisper-models'
 import LocalModelPanel from './LocalModelPanel'
@@ -127,6 +128,8 @@ export default function Settings() {
   const [modelActionTarget, setModelActionTarget] = useState<WhisperModelName | null>(null)
   const [modelActionType, setModelActionType] = useState<'download' | 'delete' | null>(null)
   const [modelProgressByName, setModelProgressByName] = useState<Partial<Record<WhisperModelName, number>>>({})
+  const [computeDiagnostics, setComputeDiagnostics] = useState<ComputeDiagnostics | null>(null)
+  const [isComputeDiagnosticsLoading, setIsComputeDiagnosticsLoading] = useState(false)
 
   useEffect(() => {
     if (!settings) return
@@ -159,6 +162,33 @@ export default function Settings() {
       unsubscribe()
     }
   }, [])
+
+  const refreshComputeDiagnostics = async (showToast = false): Promise<ComputeDiagnostics | null> => {
+    if (window.api.platform !== 'win32') return null
+
+    setIsComputeDiagnosticsLoading(true)
+    try {
+      const diagnostics = await window.api.getComputeDiagnostics()
+      setComputeDiagnostics(diagnostics)
+      if (showToast) {
+        toast(diagnostics.summary, diagnostics.cudaLikelyActive ? 'success' : 'info')
+      }
+      return diagnostics
+    } catch (error) {
+      console.error(error)
+      if (showToast) {
+        toast(`CUDA 狀態檢查失敗：${String(error)}`, 'error')
+      }
+      return null
+    } finally {
+      setIsComputeDiagnosticsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!settings || window.api.platform !== 'win32') return
+    void refreshComputeDiagnostics()
+  }, [settings?.whisperComputeType, settings?.useWhisperServer, settings?.isLLMCorrectionEnabled])
 
   const handleRefreshModels = async () => {
     try {
@@ -254,6 +284,35 @@ export default function Settings() {
     return `${megabytes.toFixed(1)} MB`
   }
 
+  const handleComputeTypeToggle = async (enabled: boolean) => {
+    const nextValue = enabled ? 'cuda' : 'cpu'
+    await updateSetting('whisperComputeType', nextValue)
+    await refreshComputeDiagnostics()
+
+    if (window.api.platform === 'win32') {
+      const confirmed = window.confirm(
+        enabled
+          ? '已切換為 GPU 模式。要現在重新啟動 VoiceTypeLocal 套用 CUDA 設定嗎？'
+          : '已切換為 CPU 模式。要現在重新啟動 VoiceTypeLocal 套用設定嗎？'
+      )
+
+      if (confirmed) {
+        await window.api.restartApp()
+        return
+      }
+
+      toast('設定已儲存；如遇到載入中的模型或 binary 狀態不一致，重啟程式即可套用。', 'info')
+      return
+    }
+
+    toast(
+      enabled
+        ? '已切換為 GPU 優先模式，Whisper Server 與本地 LLM 會重新載入。'
+        : '已切換為 CPU 模式，Whisper Server 與本地 LLM 會重新載入。',
+      'success'
+    )
+  }
+
   return (
     <div className="flex-1 max-w-[1000px] mx-auto w-full px-6 py-10">
       {/* Header */}
@@ -338,14 +397,103 @@ export default function Settings() {
             />
             <ToggleCard
               icon="bolt"
-              label="CUDA GPU 加速"
-              description="使用 NVIDIA 顯示卡加速推論，速度可提升 3～10 倍"
+              label="本地 AI GPU 加速"
+              description="Windows 上切換後可直接重啟程式套用；NVIDIA 用 CUDA，其他機器可切回 CPU。"
               checked={settings.whisperComputeType === 'cuda'}
-              onChange={v => updateSetting('whisperComputeType', v ? 'cuda' : 'cpu')}
+              onChange={handleComputeTypeToggle}
             />
             <p className="text-[11px] text-slate-400 -mt-2 ml-1">
               僅限 Windows + NVIDIA GPU（GTX 1060 以上）+ CUDA Toolkit。不支援時會自動退回 CPU。
             </p>
+            {window.api.platform === 'win32' && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-4 space-y-3">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">CUDA 狀態診斷</p>
+                    <p className="text-xs text-slate-500">
+                      檢查目前設定下 Whisper 與本地 LLM 會不會真的使用 GPU。
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => void refreshComputeDiagnostics(true)}
+                    disabled={isComputeDiagnosticsLoading}
+                    className="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200 transition-colors text-sm border border-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    {isComputeDiagnosticsLoading ? '檢查中...' : '檢查 CUDA 狀態'}
+                  </button>
+                </div>
+
+                {computeDiagnostics && (
+                  <>
+                    <div className={`rounded-lg px-3 py-2 text-sm font-semibold border ${
+                      computeDiagnostics.cudaLikelyActive
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200'
+                    }`}>
+                      {computeDiagnostics.summary}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-lg bg-white border border-slate-200 px-3 py-3 space-y-1">
+                        <p className="font-bold text-slate-800">系統</p>
+                        <p className="text-slate-600">
+                          NVIDIA driver：{computeDiagnostics.nvidiaDriverPresent ? '已偵測到' : '未偵測到'}
+                        </p>
+                        <p className="text-slate-600">
+                          目前設定：{computeDiagnostics.requestedComputeType.toUpperCase()}
+                        </p>
+                        <p className="text-slate-600">
+                          套用狀態：{computeDiagnostics.needsReload ? '需要重啟或重載 AI 引擎' : '已套用'}
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg bg-white border border-slate-200 px-3 py-3 space-y-1">
+                        <p className="font-bold text-slate-800">Whisper</p>
+                        <p className="text-slate-600">
+                          CLI：{computeDiagnostics.whisper.mainEffectiveComputeType.toUpperCase()} ({computeDiagnostics.whisper.mainBinaryVariant})
+                        </p>
+                        <p className="text-slate-600">
+                          Server：{computeDiagnostics.whisper.serverEffectiveComputeType.toUpperCase()} ({computeDiagnostics.whisper.serverBinaryVariant})
+                        </p>
+                        <p className="text-slate-600">
+                          執行中：{computeDiagnostics.whisper.runtime.active
+                            ? computeDiagnostics.whisper.runtime.effectiveComputeType?.toUpperCase() ?? '未知'
+                            : '尚未啟動 Whisper Server'}
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg bg-white border border-slate-200 px-3 py-3 space-y-1">
+                        <p className="font-bold text-slate-800">本地 LLM</p>
+                        <p className="text-slate-600">
+                          模型：{computeDiagnostics.localLlm.modelDownloaded ? '已下載' : '未下載'}
+                        </p>
+                        <p className="text-slate-600">
+                          目前 build：{computeDiagnostics.localLlm.lastBuildGpu?.toUpperCase() ?? '未知'}
+                        </p>
+                        <p className="text-slate-600">
+                          build 是否符合：{computeDiagnostics.localLlm.buildMatchesRequested ? '是' : '否'}
+                        </p>
+                        <p className="text-slate-600">
+                          執行中：{computeDiagnostics.localLlm.runtime.loaded
+                            ? computeDiagnostics.localLlm.runtime.effectiveComputeType?.toUpperCase() ?? '未知'
+                            : '尚未載入'}
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg bg-white border border-slate-200 px-3 py-3 space-y-1">
+                        <p className="font-bold text-slate-800">實際路徑</p>
+                        <p className="text-slate-600 break-all">
+                          Whisper CLI：{computeDiagnostics.whisper.mainBinaryPath}
+                        </p>
+                        <p className="text-slate-600 break-all">
+                          Whisper Server：{computeDiagnostics.whisper.serverBinaryPath}
+                        </p>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             <ToggleCard
               icon="bedtime"
               label="閒置自動待機"

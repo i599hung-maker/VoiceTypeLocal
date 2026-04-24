@@ -9,6 +9,7 @@ import * as OpenCC from 'opencc-js'
 import type { TranscriptSegment, WhisperComputeType, WhisperModelName, WhisperModelStatusItem } from '../../shared/types'
 import { WHISPER_MODEL_FILE_BY_NAME, WHISPER_MODEL_URL_BY_NAME, WHISPER_MODELS } from '../../shared/whisper-models'
 import { getBinaryPathCandidates } from '../runtime-paths'
+import { resolveWhisperBinary, type ResolvedWhisperBinary } from './whisper-runtime'
 
 const s2tConverter = OpenCC.Converter({ from: 'cn', to: 'tw' })
 
@@ -205,23 +206,9 @@ export class WhisperManager {
 
     const tempPath = join(app.getPath('temp'), `vtp-${Date.now()}.wav`)
     await writeFile(tempPath, this.float32ToWav(processed, 16000))
-    const binaryPath = this.resolveWhisperBinary()
 
     try {
-      let output: { stdout: string; stderr: string }
-      try {
-        output = await this.execWhisper(
-          binaryPath,
-          this.buildWhisperArgs(this.modelPath, tempPath, whisperComputeType)
-        )
-      } catch (error) {
-        // CUDA mode might be unavailable on some builds; transparently retry on CPU.
-        if (whisperComputeType !== 'cuda') {
-          throw error
-        }
-        output = await this.execWhisper(binaryPath, this.buildWhisperArgs(this.modelPath, tempPath, 'cpu'))
-      }
-
+      const output = await this.execWhisperWithFallback(this.modelPath, tempPath, whisperComputeType)
       const { stdout, stderr } = output
 
       const fromFile = this.readTextFallback(tempPath)
@@ -254,14 +241,9 @@ export class WhisperManager {
     const tempJson = `${tempOutStem}.json`
 
     await writeFile(tempWav, wavBuffer)
-    const binaryPath = this.resolveWhisperBinary()
 
     try {
-      await this.runMainCli(
-        binaryPath,
-        this.buildMainCliArgs(modelPath, tempWav, tempOutStem, whisperComputeType),
-        signal
-      )
+      await this.runMainCliWithFallback(modelPath, tempWav, tempOutStem, whisperComputeType, signal)
 
       if (!existsSync(tempJson)) {
         throw new Error('Whisper CLI 未產生 JSON 輸出')
@@ -311,10 +293,43 @@ export class WhisperManager {
       '-oj',
       '-of', outStem
     ]
-    if (whisperComputeType === 'cuda') {
-      return ['-ngl', '999', ...args]
+    if (whisperComputeType === 'cpu') {
+      return ['-ng', ...args]
     }
     return args
+  }
+
+  private async runMainCliWithFallback(
+    modelPath: string,
+    wavPath: string,
+    outStem: string,
+    requestedComputeType: WhisperComputeType,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const primaryBinary = this.resolveWhisperMainBinary(requestedComputeType)
+
+    try {
+      await this.runMainCli(
+        primaryBinary.path,
+        this.buildMainCliArgs(modelPath, wavPath, outStem, primaryBinary.effectiveComputeType),
+        signal
+      )
+    } catch (error) {
+      if (requestedComputeType !== 'cuda' || primaryBinary.effectiveComputeType !== 'cuda') {
+        throw error
+      }
+
+      const fallbackBinary = this.resolveWhisperMainBinary('cpu')
+      if (fallbackBinary.path === primaryBinary.path && fallbackBinary.effectiveComputeType === primaryBinary.effectiveComputeType) {
+        throw error
+      }
+
+      await this.runMainCli(
+        fallbackBinary.path,
+        this.buildMainCliArgs(modelPath, wavPath, outStem, fallbackBinary.effectiveComputeType),
+        signal
+      )
+    }
   }
 
   private runMainCli(binaryPath: string, args: string[], signal?: AbortSignal): Promise<void> {
@@ -371,8 +386,52 @@ export class WhisperManager {
     return this.float32ToWav(processed, 16000)
   }
 
+  private getBinaryPathContext() {
+    return {
+      appPath: app.getAppPath(),
+      baseDir: __dirname,
+      cwd: process.cwd(),
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    }
+  }
+
+  private resolveWhisperMainBinary(requestedComputeType: WhisperComputeType): ResolvedWhisperBinary {
+    return resolveWhisperBinary('main', requestedComputeType, this.getBinaryPathContext())
+  }
+
+  private async execWhisperWithFallback(
+    modelPath: string,
+    wavPath: string,
+    requestedComputeType: WhisperComputeType
+  ): Promise<{ stdout: string; stderr: string }> {
+    const primaryBinary = this.resolveWhisperMainBinary(requestedComputeType)
+
+    try {
+      return await this.execWhisper(
+        primaryBinary.path,
+        this.buildWhisperArgs(modelPath, wavPath, primaryBinary.effectiveComputeType)
+      )
+    } catch (error) {
+      if (requestedComputeType !== 'cuda' || primaryBinary.effectiveComputeType !== 'cuda') {
+        throw error
+      }
+
+      const fallbackBinary = this.resolveWhisperMainBinary('cpu')
+      if (fallbackBinary.path === primaryBinary.path && fallbackBinary.effectiveComputeType === primaryBinary.effectiveComputeType) {
+        throw error
+      }
+
+      return await this.execWhisper(
+        fallbackBinary.path,
+        this.buildWhisperArgs(modelPath, wavPath, fallbackBinary.effectiveComputeType)
+      )
+    }
+  }
+
   private resolveWhisperBinary(): string {
-    const candidates = getBinaryPathCandidates('node_modules/whisper-node/lib/whisper.cpp/main', {
+    const ext = process.platform === 'win32' ? '.exe' : ''
+    const candidates = getBinaryPathCandidates(`node_modules/whisper-node/lib/whisper.cpp/main${ext}`, {
       appPath: app.getAppPath(),
       baseDir: __dirname,
       cwd: process.cwd(),
@@ -534,8 +593,8 @@ export class WhisperManager {
       '-otxt'
     ]
 
-    if (whisperComputeType === 'cuda') {
-      return ['-ngl', '999', ...args]
+    if (whisperComputeType === 'cpu') {
+      return ['-ng', ...args]
     }
 
     return args

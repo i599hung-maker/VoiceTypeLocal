@@ -6,6 +6,7 @@ import type { Readable } from 'stream'
 import * as OpenCC from 'opencc-js'
 import type { AppSettingsData, WhisperComputeType } from '../../shared/types'
 import { getBinaryPathCandidates } from '../runtime-paths'
+import { resolveWhisperBinary, type ResolvedWhisperBinary } from './whisper-runtime'
 
 const s2tConverter = OpenCC.Converter({ from: 'cn', to: 'tw' })
 
@@ -25,6 +26,7 @@ export class WhisperServerManager {
   private process: ChildProcessByStdio<null, Readable, Readable> | null = null
   private port: number | null = null
   private activeModelPath: string | null = null
+  private activeBinaryPath: string | null = null
   private activeComputeType: WhisperComputeType | null = null
   private startingPromise: Promise<void> | null = null
   private idleTimer: NodeJS.Timeout | null = null
@@ -105,6 +107,18 @@ export class WhisperServerManager {
     await this.stopServer('dispose')
   }
 
+  getRuntimeStatus(): {
+    active: boolean
+    effectiveComputeType: WhisperComputeType | null
+    binaryPath: string | null
+  } {
+    return {
+      active: this.process !== null,
+      effectiveComputeType: this.activeComputeType,
+      binaryPath: this.activeBinaryPath
+    }
+  }
+
   private applyIdleSettings(settings: AppSettingsData): void {
     this.autoStandbyEnabled = settings.whisperServerAutoStandby
     this.idleTimeoutMs = settings.whisperServerIdleTimeoutMinutes * 60 * 1000
@@ -131,11 +145,14 @@ export class WhisperServerManager {
     modelPath: string,
     whisperComputeType: WhisperComputeType
   ): Promise<void> {
+    const resolvedBinary = this.resolveWhisperServerBinaryForCompute(whisperComputeType)
+
     if (
       this.process &&
       this.port &&
       this.activeModelPath === modelPath &&
-      this.activeComputeType === whisperComputeType
+      this.activeBinaryPath === resolvedBinary.path &&
+      this.activeComputeType === resolvedBinary.effectiveComputeType
     ) return
 
     if (this.startingPromise) {
@@ -144,11 +161,12 @@ export class WhisperServerManager {
         this.process &&
         this.port &&
         this.activeModelPath === modelPath &&
-        this.activeComputeType === whisperComputeType
+        this.activeBinaryPath === resolvedBinary.path &&
+        this.activeComputeType === resolvedBinary.effectiveComputeType
       ) return
     }
 
-    this.startingPromise = this.startServer(modelPath, whisperComputeType)
+    this.startingPromise = this.startServer(modelPath, resolvedBinary)
     try {
       await this.startingPromise
     } finally {
@@ -156,10 +174,10 @@ export class WhisperServerManager {
     }
   }
 
-  private async startServer(modelPath: string, whisperComputeType: WhisperComputeType): Promise<void> {
+  private async startServer(modelPath: string, resolvedBinary: ResolvedWhisperBinary): Promise<void> {
     await this.stopServer('restart')
 
-    const binaryPath = this.resolveWhisperServerBinary()
+    const binaryPath = resolvedBinary.path
     const port = await this.findAvailablePort()
     // -nt: the bundled whisper.cpp server build returns only plain text via
     // the /inference JSON response regardless of response-format, so there's
@@ -172,10 +190,11 @@ export class WhisperServerManager {
       '--host', WHISPER_SERVER_HOST,
       '--port', String(port)
     ]
-    if (whisperComputeType === 'cuda') {
-      args.unshift('999')
-      args.unshift('-ngl')
-    }
+    // Note: GPU offload is controlled at whisper.dll build time (GGML_CUDA).
+    // The server binary does not accept -ngl as a CLI flag; passing it
+    // causes an "unknown argument" exit. Whether CUDA is used depends on
+    // which whisper.dll is bundled.
+    void resolvedBinary
 
     const serverProcess = spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd: app.getPath('home') })
     this.lastStderrSnippet = ''
@@ -190,6 +209,7 @@ export class WhisperServerManager {
         this.process = null
         this.port = null
         this.activeModelPath = null
+        this.activeBinaryPath = null
         this.activeComputeType = null
         if (this.idleTimer) {
           clearTimeout(this.idleTimer)
@@ -201,12 +221,20 @@ export class WhisperServerManager {
     this.process = serverProcess
     this.port = port
     this.activeModelPath = modelPath
-    this.activeComputeType = whisperComputeType
+    this.activeBinaryPath = resolvedBinary.path
+    this.activeComputeType = resolvedBinary.effectiveComputeType
 
     try {
       await this.waitUntilReady(port)
     } catch (error) {
       await this.stopServer('startup-failed')
+      if (resolvedBinary.effectiveComputeType === 'cuda') {
+        const fallbackBinary = this.resolveWhisperServerBinaryForCompute('cpu')
+        if (fallbackBinary.path !== resolvedBinary.path || fallbackBinary.effectiveComputeType !== resolvedBinary.effectiveComputeType) {
+          await this.startServer(modelPath, fallbackBinary)
+          return
+        }
+      }
       const stderr = this.lastStderrSnippet.trim()
       const detail = stderr ? `\n${stderr}` : ''
       throw new Error(`Whisper Server 啟動失敗：${String(error)}${detail}`)
@@ -223,6 +251,7 @@ export class WhisperServerManager {
     this.process = null
     this.port = null
     this.activeModelPath = null
+    this.activeBinaryPath = null
     this.activeComputeType = null
 
     if (!serverProcess || serverProcess.killed) return
@@ -249,8 +278,23 @@ export class WhisperServerManager {
     })
   }
 
+  private getBinaryPathContext() {
+    return {
+      appPath: app.getAppPath(),
+      baseDir: __dirname,
+      cwd: process.cwd(),
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    }
+  }
+
+  private resolveWhisperServerBinaryForCompute(requestedComputeType: WhisperComputeType): ResolvedWhisperBinary {
+    return resolveWhisperBinary('server', requestedComputeType, this.getBinaryPathContext())
+  }
+
   private resolveWhisperServerBinary(): string {
-    const candidates = getBinaryPathCandidates('node_modules/whisper-node/lib/whisper.cpp/server', {
+    const ext = process.platform === 'win32' ? '.exe' : ''
+    const candidates = getBinaryPathCandidates(`node_modules/whisper-node/lib/whisper.cpp/server${ext}`, {
       appPath: app.getAppPath(),
       baseDir: __dirname,
       cwd: process.cwd(),

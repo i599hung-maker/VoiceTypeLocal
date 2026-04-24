@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import type { AppSettingsData, DictionaryEntry } from '../../shared/types'
 import { buildCorrectionPrompt } from './prompt'
+import { resolveLocalLlmComputeOptions } from './compute'
 import { getModelPath, isModelDownloaded, setLLMState } from './model-manager'
 
 function logToFile(tag: string, payload: unknown): void {
@@ -35,12 +36,23 @@ let llamaModulePromise: Promise<LlamaCppModule> | null = null
 let modelPromise: Promise<LlamaModelInstance> | null = null
 let loadedModel: LlamaModelInstance | null = null
 let loadedContext: LlamaContextInstance | null = null
+let loadedComputeType: AppSettingsData['whisperComputeType'] | null = null
 
 // Cached session keyed by system prompt to reuse prefill of the (large) system prompt.
 let cachedSession: LlamaChatSessionInstance | null = null
 let cachedSequence: LlamaContextSequence | null = null
 let cachedSystemPrompt: string | undefined = undefined
 let sessionInUse = false
+
+export function getLocalLlmRuntimeStatus(): {
+  loaded: boolean
+  effectiveComputeType: AppSettingsData['whisperComputeType'] | null
+} {
+  return {
+    loaded: loadedModel !== null,
+    effectiveComputeType: loadedComputeType
+  }
+}
 
 async function getLlamaModule(): Promise<LlamaCppModule> {
   if (!llamaModulePromise) {
@@ -49,15 +61,24 @@ async function getLlamaModule(): Promise<LlamaCppModule> {
   return llamaModulePromise
 }
 
-async function ensureModelLoaded(): Promise<{
+async function ensureModelLoaded(settings: AppSettingsData): Promise<{
   mod: LlamaCppModule
   model: LlamaModelInstance
   context: LlamaContextInstance
 }> {
   const mod = await getLlamaModule()
+  const compute = resolveLocalLlmComputeOptions(settings)
 
   if (!isModelDownloaded()) {
     throw new Error('本地 LLM 模型尚未下載，請到設定 → LLM 修正下載 Gemma 4 E4B。')
+  }
+
+  if (loadedComputeType !== null && loadedComputeType !== compute.requestedComputeType) {
+    logToFile('computeMode:reload', {
+      from: loadedComputeType,
+      to: compute.requestedComputeType
+    })
+    await disposeLocalLLM()
   }
 
   if (!modelPromise) {
@@ -69,7 +90,9 @@ async function ensureModelLoaded(): Promise<{
         execPath: process.execPath,
         platform: process.platform,
         arch: process.arch,
-        isPackaged: app.isPackaged
+        isPackaged: app.isPackaged,
+        requestedComputeType: compute.requestedComputeType,
+        gpuLayers: compute.gpuLayers
       })
       // Prefer the local build (b8849 with gemma4 support) over the prebuilt
       // (b8390 without gemma4). In Electron+asar the default build mode is
@@ -97,17 +120,22 @@ async function ensureModelLoaded(): Promise<{
       logToFile('getLlama:ok', { gpu: llama.gpu, supportsGpuOffloading: llama.supportsGpuOffloading })
       const model = await llama.loadModel({
         modelPath: getModelPath(),
-        gpuLayers: 'max'
+        gpuLayers: compute.gpuLayers
       }).catch(err => {
         logToFile('loadModel:error', err)
         throw err
       })
-      logToFile('loadModel:ok', { gpuLayers: model.gpuLayers })
+      logToFile('loadModel:ok', {
+        requestedComputeType: compute.requestedComputeType,
+        gpuLayers: model.gpuLayers
+      })
       loadedModel = model
+      loadedComputeType = compute.requestedComputeType
       setLLMState('ready')
       return model
     })().catch(err => {
       modelPromise = null
+      loadedComputeType = null
       const msg = err instanceof Error ? err.message : String(err)
       setLLMState('error', `模型載入失敗：${msg}`)
       throw err
@@ -137,7 +165,7 @@ export async function correctTranscriptionLocal(
 
   let resolved: { mod: LlamaCppModule; context: LlamaContextInstance }
   try {
-    const { mod, context } = await ensureModelLoaded()
+    const { mod, context } = await ensureModelLoaded(settings)
     resolved = { mod, context }
   } catch (error) {
     console.error('VoiceTypePro: local LLM unavailable:', error)
@@ -224,10 +252,15 @@ export async function disposeLocalLLM(): Promise<void> {
   } catch { /* ignore */ }
   loadedContext = null
   loadedModel = null
+  loadedComputeType = null
   modelPromise = null
 }
 
 export function onLocalModelFileChanged(): void {
   // Force reload next time (e.g., after delete/redownload)
+  void disposeLocalLLM()
+}
+
+export function onLocalLlmConfigChanged(): void {
   void disposeLocalLLM()
 }

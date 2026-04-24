@@ -1,11 +1,11 @@
 import { app } from 'electron'
 import { spawn, type ChildProcessByStdio } from 'child_process'
 import { existsSync } from 'fs'
-import { join } from 'path'
 import { createServer } from 'net'
 import type { Readable } from 'stream'
 import * as OpenCC from 'opencc-js'
 import type { AppSettingsData, WhisperComputeType } from '../../shared/types'
+import { getBinaryPathCandidates } from '../runtime-paths'
 
 const s2tConverter = OpenCC.Converter({ from: 'cn', to: 'tw' })
 
@@ -161,6 +161,10 @@ export class WhisperServerManager {
 
     const binaryPath = this.resolveWhisperServerBinary()
     const port = await this.findAvailablePort()
+    // -nt: the bundled whisper.cpp server build returns only plain text via
+    // the /inference JSON response regardless of response-format, so there's
+    // nothing to gain from leaving segment timestamps on. File transcription
+    // uses the CLI (`main` binary) path for proper segment-level timestamps.
     const args = [
       '-m', modelPath,
       '-l', 'zh',
@@ -246,12 +250,13 @@ export class WhisperServerManager {
   }
 
   private resolveWhisperServerBinary(): string {
-    const candidates = [
-      join(app.getAppPath().replace('app.asar', 'app.asar.unpacked'), 'node_modules/whisper-node/lib/whisper.cpp/server'),
-      join(process.cwd(), 'node_modules/whisper-node/lib/whisper.cpp/server'),
-      join(app.getAppPath(), 'node_modules/whisper-node/lib/whisper.cpp/server'),
-      join(__dirname, '../../node_modules/whisper-node/lib/whisper.cpp/server')
-    ]
+    const candidates = getBinaryPathCandidates('node_modules/whisper-node/lib/whisper.cpp/server', {
+      appPath: app.getAppPath(),
+      baseDir: __dirname,
+      cwd: process.cwd(),
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    })
 
     const binary = candidates.find(candidate => existsSync(candidate))
     if (!binary) {

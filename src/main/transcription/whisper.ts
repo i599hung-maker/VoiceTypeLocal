@@ -2,12 +2,13 @@ import { app } from 'electron'
 import { join } from 'path'
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync } from 'fs'
 import { writeFile } from 'fs/promises'
-import { execFile } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import * as OpenCC from 'opencc-js'
-import type { WhisperComputeType, WhisperModelName, WhisperModelStatusItem } from '../../shared/types'
+import type { TranscriptSegment, WhisperComputeType, WhisperModelName, WhisperModelStatusItem } from '../../shared/types'
 import { WHISPER_MODEL_FILE_BY_NAME, WHISPER_MODEL_URL_BY_NAME, WHISPER_MODELS } from '../../shared/whisper-models'
+import { getBinaryPathCandidates } from '../runtime-paths'
 
 const s2tConverter = OpenCC.Converter({ from: 'cn', to: 'tw' })
 
@@ -235,6 +236,131 @@ export class WhisperManager {
     }
   }
 
+  /**
+   * Transcribe a WAV buffer with segment-level timestamps using the `main`
+   * CLI (which supports -oj structured JSON output). The whisper.cpp server
+   * bundled with whisper-node only returns plain text, so file transcription
+   * needs the CLI path even though it reloads the model per invocation.
+   */
+  async transcribeFileWithSegments(
+    wavBuffer: Buffer,
+    modelPath: string,
+    whisperComputeType: WhisperComputeType,
+    signal?: AbortSignal
+  ): Promise<{ text: string; segments: TranscriptSegment[] }> {
+    const id = `vtp-file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const tempWav = join(app.getPath('temp'), `${id}.wav`)
+    const tempOutStem = join(app.getPath('temp'), id)
+    const tempJson = `${tempOutStem}.json`
+
+    await writeFile(tempWav, wavBuffer)
+    const binaryPath = this.resolveWhisperBinary()
+
+    try {
+      await this.runMainCli(
+        binaryPath,
+        this.buildMainCliArgs(modelPath, tempWav, tempOutStem, whisperComputeType),
+        signal
+      )
+
+      if (!existsSync(tempJson)) {
+        throw new Error('Whisper CLI 未產生 JSON 輸出')
+      }
+
+      const raw = readFileSync(tempJson, 'utf8')
+      const parsed = JSON.parse(raw) as WhisperMainJsonOutput
+      const transcription = Array.isArray(parsed.transcription) ? parsed.transcription : []
+
+      const segments: TranscriptSegment[] = []
+      for (const entry of transcription) {
+        const text = (entry.text ?? '').trim()
+        if (!text) continue
+        const startMs = typeof entry.offsets?.from === 'number' ? entry.offsets.from : null
+        const endMs = typeof entry.offsets?.to === 'number' ? entry.offsets.to : null
+        if (startMs === null || endMs === null) continue
+        segments.push({
+          startMs: Math.max(0, startMs),
+          endMs: Math.max(startMs, endMs),
+          text: s2tConverter(text)
+        })
+      }
+
+      const text = segments.map(s => s.text).join('').trim()
+      return { text, segments }
+    } finally {
+      this.cleanupMainCliTempFiles(tempWav, tempOutStem)
+    }
+  }
+
+  private buildMainCliArgs(
+    modelPath: string,
+    wavPath: string,
+    outStem: string,
+    whisperComputeType: WhisperComputeType
+  ): string[] {
+    // -ml 40: cap each segment at ~40 chars so the output is suitable as
+    //        video-editor subtitles (each subtitle ~1 line).
+    // -sow : split on word boundaries rather than token boundaries so CJK /
+    //        Latin punctuation-aware splits look natural.
+    const args = [
+      '-m', modelPath,
+      '-f', wavPath,
+      '-l', 'zh',
+      '-ml', '40',
+      '-sow',
+      '-oj',
+      '-of', outStem
+    ]
+    if (whisperComputeType === 'cuda') {
+      return ['-ngl', '999', ...args]
+    }
+    return args
+  }
+
+  private runMainCli(binaryPath: string, args: string[], signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd: app.getPath('home') })
+      let stderrTail = ''
+
+      const onAbort = (): void => {
+        try { child.kill('SIGKILL') } catch { /* ignore */ }
+      }
+      if (signal) {
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      child.stderr.setEncoding('utf8')
+      child.stderr.on('data', (chunk: string) => {
+        stderrTail = (stderrTail + chunk).slice(-2000)
+      })
+      child.on('error', error => {
+        if (signal) signal.removeEventListener('abort', onAbort)
+        reject(error)
+      })
+      child.on('close', code => {
+        if (signal) signal.removeEventListener('abort', onAbort)
+        if (signal?.aborted) {
+          reject(new Error('cancelled'))
+          return
+        }
+        if (code !== 0) {
+          const detail = stderrTail.trim()
+          reject(new Error(detail ? `Whisper CLI 失敗：${detail}` : `Whisper CLI 失敗 (exit ${code})`))
+          return
+        }
+        resolve()
+      })
+    })
+  }
+
+  private cleanupMainCliTempFiles(tempWav: string, tempOutStem: string): void {
+    const files = [tempWav, `${tempOutStem}.json`, `${tempOutStem}.txt`]
+    for (const file of files) {
+      try { unlinkSync(file) } catch { /* ignore */ }
+    }
+  }
+
   toWhisperWav(samples: Float32Array, inputSampleRateHz = 16000): Buffer {
     const normalizedRate = Number.isFinite(inputSampleRateHz) && inputSampleRateHz > 0
       ? Math.round(inputSampleRateHz)
@@ -246,12 +372,13 @@ export class WhisperManager {
   }
 
   private resolveWhisperBinary(): string {
-    const candidates = [
-      join(app.getAppPath().replace('app.asar', 'app.asar.unpacked'), 'node_modules/whisper-node/lib/whisper.cpp/main'),
-      join(process.cwd(), 'node_modules/whisper-node/lib/whisper.cpp/main'),
-      join(app.getAppPath(), 'node_modules/whisper-node/lib/whisper.cpp/main'),
-      join(__dirname, '../../node_modules/whisper-node/lib/whisper.cpp/main')
-    ]
+    const candidates = getBinaryPathCandidates('node_modules/whisper-node/lib/whisper.cpp/main', {
+      appPath: app.getAppPath(),
+      baseDir: __dirname,
+      cwd: process.cwd(),
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    })
 
     const binary = candidates.find(candidate => existsSync(candidate))
     if (!binary) {
@@ -413,4 +540,13 @@ export class WhisperManager {
 
     return args
   }
+}
+
+// Shape of JSON emitted by whisper.cpp `main` CLI with `-oj`.
+interface WhisperMainJsonOutput {
+  transcription?: Array<{
+    offsets?: { from: number; to: number }
+    timestamps?: { from: string; to: string }
+    text?: string
+  }>
 }

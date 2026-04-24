@@ -1,5 +1,11 @@
 import { useState, useEffect, useCallback } from 'react'
-import type { AppSettingsData, DictionaryEntry, TranscriptionRecord } from '../../shared/types'
+import type {
+  AppSettingsData,
+  DictionaryEntry,
+  FileTranscribeProgress,
+  FileTranscriptionRecord,
+  TranscriptionRecord
+} from '../../shared/types'
 
 export function useSettings() {
   const [settings, setSettings] = useState<AppSettingsData | null>(null)
@@ -63,6 +69,40 @@ export function useHistory() {
       await reload()
     }
   }
+}
+
+export function useFileTranscriptions() {
+  const [records, setRecords] = useState<FileTranscriptionRecord[]>([])
+
+  const reload = useCallback(async () => {
+    setRecords(await window.api.listFileTranscriptions())
+  }, [])
+
+  useEffect(() => { reload() }, [reload])
+
+  return {
+    records,
+    reload,
+    remove: async (id: string) => {
+      setRecords(await window.api.deleteFileTranscription(id))
+    },
+    clearAll: async () => {
+      setRecords(await window.api.clearFileTranscriptions())
+    }
+  }
+}
+
+export function useFileTranscribeProgress() {
+  const [progress, setProgress] = useState<FileTranscribeProgress | null>(null)
+
+  useEffect(() => {
+    const off = window.api.onFileTranscribeProgress(setProgress)
+    return () => { off() }
+  }, [])
+
+  const reset = useCallback(() => setProgress(null), [])
+
+  return { progress, reset }
 }
 
 export function useRecordingStatus() {

@@ -4,6 +4,7 @@ import Dashboard from './components/Dashboard'
 import Settings from './components/Settings'
 import History from './components/History'
 import PersonalDictionary from './components/PersonalDictionary'
+import FileTranscribe from './components/FileTranscribe'
 import { ToastProvider } from './components/Toast'
 
 export default function App() {
@@ -21,6 +22,7 @@ export default function App() {
           {/* Page Content */}
           <div className="flex-1 overflow-auto">
             {page === 'dashboard' && <Dashboard />}
+            {page === 'file-transcribe' && <FileTranscribe />}
             {page === 'settings' && <Settings />}
             {page === 'dictionary' && <PersonalDictionary />}
             {page === 'history' && <History />}

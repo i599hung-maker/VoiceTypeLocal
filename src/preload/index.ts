@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/types'
 import type {
+  FileTranscribeActiveJob,
+  FileTranscribeOptions,
+  FileTranscribePickResult,
+  FileTranscribeProgress,
+  FileTranscribeStartResult,
+  FileTranscriptionRecord,
   WhisperModelName,
   WhisperModelProgress,
   WhisperModelStatus,
@@ -42,6 +48,39 @@ const api = {
   downloadLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DOWNLOAD),
   cancelLocalLLMDownload: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_CANCEL_DOWNLOAD),
   deleteLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DELETE),
+
+  // File transcription
+  pickFileToTranscribe: (): Promise<FileTranscribePickResult | null> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_PICK),
+  startFileTranscription: (
+    inputPath: string,
+    options: FileTranscribeOptions
+  ): Promise<FileTranscribeStartResult> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_START, inputPath, options),
+  cancelFileTranscription: (jobId?: string): Promise<{ cancelled: boolean }> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_CANCEL, jobId),
+  getActiveFileTranscribeJob: (): Promise<FileTranscribeActiveJob | null> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_ACTIVE),
+  applyLLMCorrection: (recordId: string): Promise<FileTranscribeStartResult> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_APPLY_LLM, recordId),
+  listFileTranscriptions: (): Promise<FileTranscriptionRecord[]> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_LIST),
+  getFileTranscription: (id: string): Promise<FileTranscriptionRecord | null> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_GET, id),
+  deleteFileTranscription: (id: string): Promise<FileTranscriptionRecord[]> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_DELETE, id),
+  clearFileTranscriptions: (): Promise<FileTranscriptionRecord[]> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_CLEAR),
+  exportFileTranscription: (
+    record: FileTranscriptionRecord,
+    format: 'txt' | 'srt' | 'md'
+  ): Promise<{ path: string } | null> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT, record, format),
+  onFileTranscribeProgress: (callback: (progress: FileTranscribeProgress) => void) => {
+    const listener = (_event: unknown, progress: FileTranscribeProgress) => callback(progress)
+    ipcRenderer.on(IPC.FILE_TRANSCRIBE_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(IPC.FILE_TRANSCRIBE_PROGRESS, listener)
+  },
 
   // App
   getAppInfo: () => ipcRenderer.invoke(IPC.GET_APP_INFO),

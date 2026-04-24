@@ -89,6 +89,93 @@ export interface TranscriptionRecord {
   timing?: StageTiming
 }
 
+// --- File transcription (upload audio/video → long transcript) ---
+
+export type FileTranscribeOutputFormat = 'segment' | 'timestamped' | 'paragraph'
+
+export interface TranscriptSegment {
+  startMs: number
+  endMs: number
+  text: string
+}
+
+export interface TranscriptParagraph {
+  startMs: number
+  endMs: number
+  text: string
+}
+
+export interface FileTranscribeOptions {
+  outputFormat: FileTranscribeOutputFormat
+  useLLMCorrection: boolean
+  keepAudio: boolean
+}
+
+export interface FileTranscriptionRecord {
+  id: string
+  sourceFileName: string
+  sourceFileSizeBytes: number
+  durationSeconds: number
+  rawText: string
+  segments: TranscriptSegment[]
+  paragraphs: TranscriptParagraph[]
+  outputFormat: FileTranscribeOutputFormat
+  whisperModel: string
+  llmCorrected: boolean
+  llmModel: string | null
+  audioFileName: string | null // extracted 16kHz WAV, stored if keepAudio
+  createdAt: string // ISO 8601
+  timing: {
+    decodeMs: number
+    asrMs: number
+    llmMs: number | null
+    totalMs: number
+  }
+}
+
+export type FileTranscribeStage =
+  | 'preparing'
+  | 'decoding'
+  | 'transcribing'
+  | 'correcting'
+  | 'finalizing'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+
+export interface FileTranscribeProgress {
+  jobId: string
+  stage: FileTranscribeStage
+  // 0..1 overall progress
+  progress: number
+  // Milliseconds of audio already processed (transcribing stage only)
+  processedAudioMs?: number
+  totalAudioMs?: number
+  chunkIndex?: number
+  totalChunks?: number
+  elapsedMs: number
+  etaMs?: number
+  message?: string
+  error?: string
+  record?: FileTranscriptionRecord
+}
+
+export interface FileTranscribeStartResult {
+  jobId: string
+}
+
+export interface FileTranscribeActiveJob {
+  jobId: string
+  fileName: string
+  lastProgress: FileTranscribeProgress
+}
+
+export interface FileTranscribePickResult {
+  path: string
+  fileName: string
+  sizeBytes: number
+}
+
 export interface WhisperModelStatusItem {
   name: WhisperModelName
   downloaded: boolean
@@ -166,6 +253,19 @@ export const IPC = {
   LOCAL_LLM_CANCEL_DOWNLOAD: 'local-llm:cancel-download',
   LOCAL_LLM_DELETE: 'local-llm:delete',
   LOCAL_LLM_PROGRESS: 'local-llm:progress',
+
+  // File transcription (upload audio/video)
+  FILE_TRANSCRIBE_PICK: 'file-transcribe:pick',
+  FILE_TRANSCRIBE_START: 'file-transcribe:start',
+  FILE_TRANSCRIBE_CANCEL: 'file-transcribe:cancel',
+  FILE_TRANSCRIBE_ACTIVE: 'file-transcribe:active',
+  FILE_TRANSCRIBE_PROGRESS: 'file-transcribe:progress',
+  FILE_TRANSCRIBE_APPLY_LLM: 'file-transcribe:apply-llm',
+  FILE_TRANSCRIBE_LIST: 'file-transcribe:list',
+  FILE_TRANSCRIBE_GET: 'file-transcribe:get',
+  FILE_TRANSCRIBE_DELETE: 'file-transcribe:delete',
+  FILE_TRANSCRIBE_CLEAR: 'file-transcribe:clear',
+  FILE_TRANSCRIBE_EXPORT: 'file-transcribe:export',
 
   // App
   GET_APP_INFO: 'app:info',

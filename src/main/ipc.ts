@@ -1,8 +1,14 @@
-import { ipcMain, BrowserWindow, app, shell, systemPreferences } from 'electron'
+import { ipcMain, BrowserWindow, app, dialog, shell, systemPreferences } from 'electron'
+import { writeFile } from 'fs/promises'
+import { statSync } from 'fs'
+import { basename, extname } from 'path'
 import { IPC, LOCAL_LLM_MODEL_ID } from '../shared/types'
 import type {
   DictionaryEntry,
   AppSettingsData,
+  FileTranscribeOptions,
+  FileTranscribePickResult,
+  FileTranscriptionRecord,
   WhisperModelName,
   WhisperModelProgress,
   WhisperModelStatus,
@@ -12,6 +18,7 @@ import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
 import { WhisperServerManager } from './transcription/whisper-server'
+import { FileTranscriptionManager } from './transcription/file-transcription'
 import { correctTranscriptionLocal, onLocalModelFileChanged } from './llm/local-llm'
 import {
   getLocalLLMStatus,
@@ -46,6 +53,12 @@ export function registerIpcHandlers(
 ): { toggleRecording: () => Promise<void>; cancelRecording: () => Promise<RecordingResult> } {
   let recorder: AudioRecorder | null = null
   let isRecording = false
+
+  const fileTranscriptionManager = new FileTranscriptionManager(
+    store,
+    whisperManager,
+    getMainWindow
+  )
 
   const emitRecordingStatus = (status: string): void => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -304,6 +317,87 @@ export function registerIpcHandlers(
     return deleteLocalLLMModel()
   })
 
+  // --- File transcription (upload audio/video file) ---
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_PICK, async (): Promise<FileTranscribePickResult | null> => {
+    const win = getMainWindow()
+    const result = await dialog.showOpenDialog(win ?? undefined as unknown as BrowserWindow, {
+      title: '選擇音訊或影片檔',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: '音訊/影片',
+          extensions: [
+            'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma',
+            'mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', '3gp'
+          ]
+        },
+        { name: '所有檔案', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    const filePath = result.filePaths[0]
+    const sizeBytes = statSync(filePath).size
+    return {
+      path: filePath,
+      fileName: basename(filePath),
+      sizeBytes
+    }
+  })
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_START,
+    async (_event, inputPath: string, transcribeOptions: FileTranscribeOptions) => {
+      if (typeof inputPath !== 'string' || !inputPath) {
+        throw new Error('未提供檔案路徑')
+      }
+      const jobId = fileTranscriptionManager.start(inputPath, transcribeOptions)
+      return { jobId }
+    }
+  )
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_CANCEL, (_event, jobId?: string) => {
+    return { cancelled: fileTranscriptionManager.cancel(jobId) }
+  })
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_ACTIVE, () => fileTranscriptionManager.getActive())
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_APPLY_LLM, (_event, recordId: string) => {
+    const jobId = fileTranscriptionManager.startLLMCorrection(recordId)
+    return { jobId }
+  })
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_LIST, () => store.getFileTranscriptions())
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_GET, (_event, id: string) => store.getFileTranscription(id))
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_DELETE, (_event, id: string) => {
+    store.deleteFileTranscription(id)
+    return store.getFileTranscriptions()
+  })
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_CLEAR, () => {
+    store.clearFileTranscriptions()
+    return store.getFileTranscriptions()
+  })
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_EXPORT,
+    async (
+      _event,
+      record: FileTranscriptionRecord,
+      format: 'txt' | 'srt' | 'md'
+    ): Promise<{ path: string } | null> => {
+      const win = getMainWindow()
+      const defaultName = buildExportFileName(record.sourceFileName, format)
+      const result = await dialog.showSaveDialog(win ?? undefined as unknown as BrowserWindow, {
+        title: '匯出逐字稿',
+        defaultPath: defaultName,
+        filters: [{ name: format.toUpperCase(), extensions: [format] }]
+      })
+      if (result.canceled || !result.filePath) return null
+      const content = renderExportContent(record, format)
+      await writeFile(result.filePath, content, 'utf8')
+      return { path: result.filePath }
+    }
+  )
+
   // --- App ---
   ipcMain.handle(IPC.GET_APP_INFO, () => ({
     version: app.getVersion(),
@@ -414,4 +508,58 @@ async function handleStopRecording(
   }
 
   emitRecordingStatus('idle')
+}
+
+// --- File transcription export helpers ---
+
+function buildExportFileName(sourceFileName: string, format: 'txt' | 'srt' | 'md'): string {
+  const stem = sourceFileName.replace(new RegExp(`${extname(sourceFileName)}$`), '')
+  return `${stem}.${format}`
+}
+
+function renderExportContent(record: FileTranscriptionRecord, format: 'txt' | 'srt' | 'md'): string {
+  if (format === 'srt') return renderSrt(record)
+  if (format === 'md') return renderMarkdown(record)
+  return renderPlainText(record)
+}
+
+function renderPlainText(record: FileTranscriptionRecord): string {
+  return record.paragraphs.map(p => p.text).join('\n\n').trim() + '\n'
+}
+
+function renderMarkdown(record: FileTranscriptionRecord): string {
+  const header = `# ${record.sourceFileName}\n\n`
+  const meta = `> ${formatClock(record.durationSeconds * 1000)}　·　${new Date(record.createdAt).toLocaleString('zh-TW')}\n\n`
+  const body = record.paragraphs
+    .map(p => `**[${formatClock(p.startMs)}]**\n\n${p.text}`)
+    .join('\n\n')
+  return header + meta + body + '\n'
+}
+
+function renderSrt(record: FileTranscriptionRecord): string {
+  const segments = record.segments.length > 0 ? record.segments : record.paragraphs
+  return segments
+    .map((seg, i) => `${i + 1}\n${formatSrtTime(seg.startMs)} --> ${formatSrtTime(seg.endMs)}\n${seg.text}\n`)
+    .join('\n')
+}
+
+function formatClock(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+function formatSrtTime(ms: number): string {
+  const totalMs = Math.max(0, Math.floor(ms))
+  const h = Math.floor(totalMs / 3600000)
+  const m = Math.floor((totalMs % 3600000) / 60000)
+  const s = Math.floor((totalMs % 60000) / 1000)
+  const msPart = totalMs % 1000
+  return `${pad(h, 2)}:${pad(m, 2)}:${pad(s, 2)},${pad(msPart, 3)}`
+}
+
+function pad(n: number, width: number): string {
+  return String(n).padStart(width, '0')
 }

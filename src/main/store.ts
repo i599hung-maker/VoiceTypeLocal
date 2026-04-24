@@ -2,16 +2,25 @@ import Store from 'electron-store'
 import { app } from 'electron'
 import { join } from 'path'
 import { existsSync, mkdirSync, unlinkSync } from 'fs'
-import { writeFile, readFile } from 'fs/promises'
+import { writeFile, readFile, copyFile } from 'fs/promises'
 import { randomUUID } from 'crypto'
-import type { AppSettingsData, DictionaryEntry, TranscriptionRecord, StageTiming } from '../shared/types'
+import type {
+  AppSettingsData,
+  DictionaryEntry,
+  FileTranscriptionRecord,
+  TranscriptionRecord,
+  StageTiming
+} from '../shared/types'
 import { DEFAULT_SETTINGS } from '../shared/types'
 
 interface StoreSchema {
   settings: AppSettingsData
   dictionary: DictionaryEntry[]
   history: TranscriptionRecord[]
+  fileTranscriptions: FileTranscriptionRecord[]
 }
+
+const FILE_TRANSCRIPTION_LIMIT = 50
 
 export class StoreManager {
   private store: Store<StoreSchema>
@@ -22,7 +31,8 @@ export class StoreManager {
       defaults: {
         settings: { ...DEFAULT_SETTINGS },
         dictionary: [],
-        history: []
+        history: [],
+        fileTranscriptions: []
       },
       ...(opts?.isTest ? { cwd: '/tmp' } : {})
     })
@@ -182,5 +192,83 @@ export class StoreManager {
       this.deleteAudioFile(record.audioFileName)
     }
     this.store.set('history', [])
+  }
+
+  // --- File transcription ---
+
+  getFileTranscriptionDir(): string {
+    const dir = join(app.getPath('userData'), 'file-transcriptions')
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  private getFileTranscriptionAudioPath(audioFileName: string): string {
+    return join(this.getFileTranscriptionDir(), audioFileName)
+  }
+
+  async readFileTranscriptionAudio(audioFileName: string): Promise<Buffer> {
+    return readFile(this.getFileTranscriptionAudioPath(audioFileName))
+  }
+
+  /**
+   * Copy the (temporary) decoded WAV into permanent storage and return the
+   * stored filename. Called by the orchestrator when keepAudio is enabled.
+   */
+  async saveFileTranscriptionAudio(jobId: string, sourceWavPath: string): Promise<string> {
+    const fileName = `${jobId}.wav`
+    const destination = this.getFileTranscriptionAudioPath(fileName)
+    await copyFile(sourceWavPath, destination)
+    return fileName
+  }
+
+  private deleteFileTranscriptionAudio(audioFileName: string | null | undefined): void {
+    if (!audioFileName) return
+    try {
+      const filePath = this.getFileTranscriptionAudioPath(audioFileName)
+      if (existsSync(filePath)) unlinkSync(filePath)
+    } catch { /* ignore */ }
+  }
+
+  getFileTranscriptions(): FileTranscriptionRecord[] {
+    return (this.store.get('fileTranscriptions') ?? []) as FileTranscriptionRecord[]
+  }
+
+  getFileTranscription(id: string): FileTranscriptionRecord | null {
+    return this.getFileTranscriptions().find(r => r.id === id) ?? null
+  }
+
+  addFileTranscription(record: FileTranscriptionRecord): void {
+    const list = this.getFileTranscriptions()
+    list.unshift(record)
+    if (list.length > FILE_TRANSCRIPTION_LIMIT) {
+      for (let i = FILE_TRANSCRIPTION_LIMIT; i < list.length; i++) {
+        this.deleteFileTranscriptionAudio(list[i].audioFileName)
+      }
+      list.length = FILE_TRANSCRIPTION_LIMIT
+    }
+    this.store.set('fileTranscriptions', list)
+  }
+
+  replaceFileTranscription(updated: FileTranscriptionRecord): void {
+    const list = this.getFileTranscriptions()
+    const idx = list.findIndex(r => r.id === updated.id)
+    if (idx < 0) return
+    list[idx] = updated
+    this.store.set('fileTranscriptions', list)
+  }
+
+  deleteFileTranscription(id: string): void {
+    const list = this.getFileTranscriptions()
+    const record = list.find(r => r.id === id)
+    if (record) this.deleteFileTranscriptionAudio(record.audioFileName)
+    this.store.set('fileTranscriptions', list.filter(r => r.id !== id))
+  }
+
+  clearFileTranscriptions(): void {
+    const list = this.getFileTranscriptions()
+    for (const record of list) {
+      this.deleteFileTranscriptionAudio(record.audioFileName)
+    }
+    this.store.set('fileTranscriptions', [])
   }
 }

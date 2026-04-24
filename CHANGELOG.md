@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased] - 2026-04-24 15:40
+
+### Added（新增）
+- 新增「檔案轉錄」功能（sidebar 新頁面）：上傳 mp3 / m4a / wav / flac / mp4 / mov 等音訊或影片檔，自動產生帶時間戳記的逐字稿
+  - 三種檢視模式：**逐句時間**（每句一行含 `[HH:MM:SS]`）、**段落時間**（附段落起始時間）、**純段落**
+  - 匯出格式：`.txt` / `.srt` / `.md`（SRT 可直接用於剪片/字幕工具）
+  - 事後套用 LLM 修正：已轉好的逐字稿可一鍵跑本地 Gemma 4 E4B 修正，不用重跑音訊辨識
+  - 獨立的「過往轉錄」記錄區（與麥克風即時辨識歷史分開），上限 50 筆
+  - 處理時間統計：抽取音軌 / 語音辨識 / LLM 修正 / 總處理時間，hover badge 顯示細項
+  - 切頁後可還原進行中的 job（hover 過往轉錄列表也會顯示 timing popup）
+- 內建 `ffmpeg-static` binary 用於音訊/影片格式解碼（打包後 asarUnpack）
+
+### Changed（變更）
+- `build:whisper` 除了 server 也會編譯 `main` CLI（file transcription 用 `main -oj` 取得 segments 時間戳）
+- 檔案轉錄 whisper 參數新增 `-ml 40 -sow`：每段字幕限制約 40 字並按詞邊界切分，直接產生剪片可用的 SRT
+
+### Fixed（修正）
+- 移除先前短暫啟用但無效的 whisper server `verbose_json` 路徑：bundled whisper.cpp server 只回純文字，改走 CLI 路徑才能拿到 segment-level 時間戳
+
 ## [Unreleased] - 2026-04-23 18:03
 
 ### Fixed（修正）

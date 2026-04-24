@@ -10,8 +10,11 @@
     "preview": "node scripts/electron-vite-safe.cjs preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:whisper": "make -C node_modules/whisper-node/lib/whisper.cpp server",
-    "pack:mac": "npm run build:whisper && electron-vite build && electron-builder --mac --dir && hdiutil create -volname VoiceTypeLocal -srcfolder dist/mac-arm64/VoiceTypeLocal.app -ov -format UDZO dist/VoiceTypeLocal-1.0.0-arm64.dmg",
+    "build:whisper": "make -C node_modules/whisper-node/lib/whisper.cpp server main",
+    "patch:llama": "node scripts/patch-llama-cmake.cjs",
+    "verify:llama": "node scripts/verify-llama-build.cjs",
+    "build:llama": "npm run patch:llama && (test -f node_modules/node-llama-cpp/llama/lastBuild.json || NODE_LLAMA_CPP_CMAKE_OPTION_GGML_NATIVE=OFF NODE_LLAMA_CPP_CMAKE_OPTION_GGML_BACKEND_DL=ON node-llama-cpp source download --release b8849 --gpu metal --noUsageExample) && npm run verify:llama",
+    "pack:mac": "npm run build:whisper && npm run build:llama && electron-vite build && electron-builder --mac --dir && hdiutil create -volname VoiceTypeLocal -srcfolder dist/mac-arm64/VoiceTypeLocal.app -ov -format UDZO dist/VoiceTypeLocal-1.0.0-arm64.dmg",
     "pack:win": "electron-vite build && electron-builder --win"
   },
   "repository": {
@@ -30,6 +33,7 @@
     "@nut-tree-fork/nut-js": "^4.2.6",
     "electron-store": "^8.2.0",
     "electron-vite": "^5.0.0",
+    "ffmpeg-static": "^5.3.0",
     "node-llama-cpp": "^3.18.1",
     "node-record-lpcm16": "^1.0.1",
     "opencc-js": "^1.0.5",

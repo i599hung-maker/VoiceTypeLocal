@@ -23,8 +23,18 @@ import { decodeMediaToWav, readWavInfo, readWavSliceAsWav } from './media-decode
 import { enhanceAudio } from './audio-enhancement'
 import { groupIntoParagraphs } from './segment-paragrapher'
 import { filterHallucinatedSegments } from './hallucination-filter'
-import { applyAlignmentToSegments } from './forced-alignment'
+import {
+  applyAlignmentToSegments,
+  groupSegmentsForAlignment,
+  wavBufferToFloat32,
+} from './forced-alignment'
 import type { ForcedAlignerManager } from './forced-aligner'
+
+/** Max audio span per wav2vec2 inference call. wav2vec2 attention is O(T²);
+ *  longer windows OOM on consumer hardware. WhisperX uses ~30s; we match. */
+const ALIGNMENT_WINDOW_MS = 30_000
+/** Audio sample rate fed to wav2vec2 (and produced by ffmpeg decode). */
+const ALIGNMENT_SAMPLE_RATE = 16_000
 
 /** ~5-minute chunks balance whisper memory use and progress granularity. */
 const CHUNK_SECONDS = 5 * 60
@@ -592,12 +602,30 @@ export class FileTranscriptionManager {
 
         // Forced-alignment pass: re-time chunkSegments using wav2vec2.
         // Operates on chunk-local timestamps (before global offset is applied).
-        // Failures fall back to whisper's original timestamps for this chunk.
+        // wav2vec2 attention is O(T²) so we cannot feed the whole 5-min chunk
+        // at once — split into ≤30s windows and align per window.
+        // Failures (any window) fall back to whisper's original timestamps
+        // for the entire chunk.
         if (alignmentEnabled && chunkSegments.length > 0) {
           try {
-            const text = chunkSegments.map(s => s.text).join('')
-            const charTimestamps = await this.forcedAligner.forcedAlign(chunkWav, text)
-            chunkSegments = applyAlignmentToSegments(chunkSegments, charTimestamps)
+            const samples = wavBufferToFloat32(chunkWav)
+            const windows = groupSegmentsForAlignment(chunkSegments, ALIGNMENT_WINDOW_MS)
+            const realigned: TranscriptSegment[] = []
+            for (const window of windows) {
+              const startSample = Math.max(0, Math.round(window.startMs / 1000 * ALIGNMENT_SAMPLE_RATE))
+              const endSample = Math.min(samples.length, Math.round(window.endMs / 1000 * ALIGNMENT_SAMPLE_RATE))
+              const slice = samples.subarray(startSample, endSample)
+              const text = window.segments.map(s => s.text).join('')
+              const charTimes = await this.forcedAligner.forcedAlignSamples(slice, text)
+              // Shift slice-local ms back to chunk-local ms.
+              const shifted = charTimes.map(ct => ({
+                char: ct.char,
+                startMs: ct.startMs + window.startMs,
+                endMs: ct.endMs + window.startMs,
+              }))
+              realigned.push(...applyAlignmentToSegments(window.segments, shifted))
+            }
+            chunkSegments = realigned
             alignedChunks++
           } catch (error) {
             fileTranscribeLog('alignment.fallback', {

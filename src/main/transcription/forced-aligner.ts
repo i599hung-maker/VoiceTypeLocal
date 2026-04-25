@@ -7,6 +7,7 @@ import { ALIGNMENT_MODEL } from '../../shared/alignment-model'
 import type { AlignmentModelStatus } from '../../shared/types'
 import {
   forcedAlign,
+  forcedAlignSamples,
   loadAlignmentSession,
   type AlignmentSession,
   type CharTimestamp,
@@ -151,5 +152,10 @@ export class ForcedAlignerManager {
   async forcedAlign(wavBuffer: Buffer, text: string): Promise<CharTimestamp[]> {
     const session = await this.getOrCreateSession()
     return forcedAlign(wavBuffer, text, session)
+  }
+
+  async forcedAlignSamples(samples: Float32Array, text: string): Promise<CharTimestamp[]> {
+    const session = await this.getOrCreateSession()
+    return forcedAlignSamples(samples, text, session)
   }
 }

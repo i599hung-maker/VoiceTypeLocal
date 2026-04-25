@@ -195,25 +195,27 @@ export interface CharTimestamp {
 }
 
 /**
- * Run wav2vec2 inference + CTC Viterbi alignment.
+ * Run wav2vec2 inference + CTC Viterbi alignment on float32 audio samples.
  *
- * Pipeline: wav → float32 → ONNX → log-softmax → tokenize text →
+ * Pipeline: float32 samples → ONNX → log-softmax → tokenize text →
  *           Viterbi trellis → backtrack → frame indices → ms timestamps.
+ *
+ * Caller is responsible for keeping `samples.length / sampleRate` short
+ * enough that wav2vec2's O(T²) attention fits in memory — typical limit
+ * is ~30 seconds (~480k samples @ 16kHz). Beyond that, ONNX runtime will
+ * OOM. For longer audio, slice into windows and call this per window.
  *
  * Returns one entry per character in `text` (in input order). Throws if
  * alignment fails (text longer than available audio frames, ONNX errors).
  */
-export async function forcedAlign(
-  wavBuffer: Buffer,
+export async function forcedAlignSamples(
+  samples: Float32Array,
   text: string,
   session: AlignmentSession
 ): Promise<CharTimestamp[]> {
   if (text.length === 0) return []
 
-  // 1. Audio prep: int16 PCM → float32 in [-1, 1]
-  const samples = wavBufferToFloat32(wavBuffer)
-
-  // 2. ONNX inference. wav2vec2 ONNX exports take input shape [1, T_audio]
+  // 1. ONNX inference. wav2vec2 ONNX exports take input shape [1, T_audio]
   //    and output logits shape [1, T_frames, V_vocab].
   const inputTensor = new ort.Tensor('float32', samples, [1, samples.length])
   const inputName = session.ortSession.inputNames[0]
@@ -223,7 +225,7 @@ export async function forcedAlign(
   const [, T, V] = logits.dims as [number, number, number]
   const logitsData = logits.data as Float32Array
 
-  // 3. Log-softmax along vocab axis (numerically stable: subtract max first)
+  // 2. Log-softmax along vocab axis (numerically stable: subtract max first)
   const emission = new Float32Array(T * V)
   for (let t = 0; t < T; t++) {
     let maxLogit = -Infinity
@@ -237,21 +239,21 @@ export async function forcedAlign(
     for (let v = 0; v < V; v++) emission[t * V + v] = logitsData[t * V + v] - logZ
   }
 
-  // 4. Tokenize text. Unknown chars → unk token (still consumes a frame
+  // 3. Tokenize text. Unknown chars → unk token (still consumes a frame
   //    with whatever probability the model assigns to <unk>).
   const chars = Array.from(text)  // handles surrogate pairs / CJK correctly
   const tokens = chars.map(c => session.vocab.get(c) ?? session.unkTokenId)
 
-  // 5. Sanity check: text length cannot exceed available frames
+  // 4. Sanity check: text length cannot exceed available frames
   if (chars.length > T) {
     throw new Error(`alignment: text (${chars.length} chars) longer than audio frames (${T})`)
   }
 
-  // 6. Viterbi forced alignment
+  // 5. Viterbi forced alignment
   const trellis = buildCtcTrellis(emission, T, V, tokens, session.blankTokenId)
   const firstFrames = backtrackCtcTrellis(trellis, emission, T, V, tokens, session.blankTokenId)
 
-  // 7. Convert frames → ms; each char's endMs is next char's startMs (or end of audio)
+  // 6. Convert frames → ms; each char's endMs is next char's startMs (or end of audio)
   const out: CharTimestamp[] = []
   for (let i = 0; i < chars.length; i++) {
     const startMs = Math.round(firstFrames[i] * session.hopMs)
@@ -261,6 +263,61 @@ export async function forcedAlign(
     out.push({ char: chars[i], startMs, endMs: Math.max(startMs, endMs) })
   }
   return out
+}
+
+/**
+ * Convenience wrapper: WAV buffer → float32 → forcedAlignSamples.
+ * For long audio, prefer slicing into windows of float32 samples and
+ * calling forcedAlignSamples directly to avoid repeated WAV parsing.
+ */
+export async function forcedAlign(
+  wavBuffer: Buffer,
+  text: string,
+  session: AlignmentSession
+): Promise<CharTimestamp[]> {
+  if (text.length === 0) return []
+  const samples = wavBufferToFloat32(wavBuffer)
+  return forcedAlignSamples(samples, text, session)
+}
+
+/**
+ * Group whisper segments into windows of at most `maxWindowMs` audio span.
+ * Greedy: a window ends when adding the next segment would exceed the limit.
+ *
+ * Used by file-transcription to chunk forced-alignment work into
+ * ≤30-second windows, since wav2vec2 attention is O(T²) and OOMs on
+ * very long inputs.
+ */
+export function groupSegmentsForAlignment(
+  segments: TranscriptSegment[],
+  maxWindowMs: number
+): Array<{ startMs: number; endMs: number; segments: TranscriptSegment[] }> {
+  const windows: Array<{ startMs: number; endMs: number; segments: TranscriptSegment[] }> = []
+  if (segments.length === 0) return windows
+
+  let currentStart = segments[0].startMs
+  let currentSegs: TranscriptSegment[] = []
+
+  for (const seg of segments) {
+    if (currentSegs.length > 0 && (seg.endMs - currentStart) > maxWindowMs) {
+      windows.push({
+        startMs: currentStart,
+        endMs: currentSegs[currentSegs.length - 1].endMs,
+        segments: currentSegs,
+      })
+      currentStart = seg.startMs
+      currentSegs = []
+    }
+    currentSegs.push(seg)
+  }
+  if (currentSegs.length > 0) {
+    windows.push({
+      startMs: currentStart,
+      endMs: currentSegs[currentSegs.length - 1].endMs,
+      segments: currentSegs,
+    })
+  }
+  return windows
 }
 
 /**

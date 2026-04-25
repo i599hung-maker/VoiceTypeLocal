@@ -12,6 +12,7 @@ import {
   type AlignmentSession,
   type CharTimestamp,
 } from './forced-alignment'
+import { fileTranscribeLog, memSnapshotMB } from './transcribe-log'
 
 /**
  * Manages the lifecycle of the wav2vec2 alignment ONNX model:
@@ -143,10 +144,35 @@ export class ForcedAlignerManager {
   async getOrCreateSession(): Promise<AlignmentSession> {
     if (this.session) return this.session
     if (!this.isDownloaded()) {
+      fileTranscribeLog('aligner.session.create.skip', { reason: 'model not downloaded' })
       throw new Error('alignment model not downloaded')
     }
-    this.session = await loadAlignmentSession(this.modelPath(), this.vocabPath())
-    return this.session
+    fileTranscribeLog('aligner.session.create.start', {
+      modelPath: this.modelPath(),
+      vocabPath: this.vocabPath(),
+      mem: memSnapshotMB(),
+    })
+    const start = Date.now()
+    try {
+      this.session = await loadAlignmentSession(this.modelPath(), this.vocabPath())
+      fileTranscribeLog('aligner.session.create.done', {
+        loadMs: Date.now() - start,
+        inputNames: this.session.ortSession.inputNames,
+        outputNames: this.session.ortSession.outputNames,
+        vocabSize: this.session.vocab.size,
+        blankTokenId: this.session.blankTokenId,
+        unkTokenId: this.session.unkTokenId,
+        mem: memSnapshotMB(),
+      })
+      return this.session
+    } catch (error) {
+      fileTranscribeLog('aligner.session.create.error', {
+        loadMs: Date.now() - start,
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      })
+      throw error
+    }
   }
 
   async forcedAlign(wavBuffer: Buffer, text: string): Promise<CharTimestamp[]> {

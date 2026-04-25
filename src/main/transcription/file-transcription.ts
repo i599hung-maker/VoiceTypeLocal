@@ -1,5 +1,5 @@
 import { app, BrowserWindow } from 'electron'
-import { appendFileSync, existsSync, mkdirSync, statSync, unlinkSync } from 'fs'
+import { existsSync, mkdirSync, statSync, unlinkSync } from 'fs'
 import { basename, join } from 'path'
 import { randomUUID } from 'crypto'
 import type {
@@ -29,6 +29,7 @@ import {
   wavBufferToFloat32,
 } from './forced-alignment'
 import type { ForcedAlignerManager } from './forced-aligner'
+import { fileTranscribeLog, memSnapshotMB } from './transcribe-log'
 
 /** Max audio span per wav2vec2 inference call. wav2vec2 attention is O(T²);
  *  longer windows OOM on consumer hardware. WhisperX uses ~30s; we match. */
@@ -45,21 +46,6 @@ const OVERLAP_DEDUP_SLACK_MS = 250
 /** Hard ceiling per chunk. whisper-turbo on Apple Silicon processes ~5min
  *  audio in ~20–60s; 3 minutes is a very generous stall-detection threshold. */
 const PER_CHUNK_STALL_TIMEOUT_MS = 3 * 60 * 1000
-
-function fileTranscribeLog(tag: string, payload: unknown): void {
-  try {
-    const dir = join(app.getPath('userData'), 'logs')
-    mkdirSync(dir, { recursive: true })
-    const file = join(dir, 'file-transcribe.log')
-    const ts = new Date().toISOString()
-    const body = payload instanceof Error
-      ? `${payload.message}\n${payload.stack ?? ''}`
-      : typeof payload === 'string' ? payload : JSON.stringify(payload)
-    appendFileSync(file, `[${ts}] ${tag} ${body}\n`)
-  } catch { /* ignore */ }
-  // Also push to stdout so electron-vite dev output captures it.
-  console.log(`[file-transcribe] ${tag}`, payload)
-}
 
 interface ActiveJob {
   id: string
@@ -607,16 +593,60 @@ export class FileTranscriptionManager {
         // Failures (any window) fall back to whisper's original timestamps
         // for the entire chunk.
         if (alignmentEnabled && chunkSegments.length > 0) {
+          const alignChunkStart = Date.now()
+          fileTranscribeLog('alignment.chunk.start', {
+            jobId,
+            chunk: i + 1,
+            segmentCount: chunkSegments.length,
+            totalChars: chunkSegments.reduce((s, x) => s + Array.from(x.text).length, 0),
+            mem: memSnapshotMB(),
+          })
           try {
             const samples = wavBufferToFloat32(chunkWav)
             const windows = groupSegmentsForAlignment(chunkSegments, ALIGNMENT_WINDOW_MS)
+            fileTranscribeLog('alignment.chunk.windows', {
+              jobId,
+              chunk: i + 1,
+              windowCount: windows.length,
+              chunkSamples: samples.length,
+            })
+
             const realigned: TranscriptSegment[] = []
-            for (const window of windows) {
+            for (let w = 0; w < windows.length; w++) {
+              const window = windows[w]
               const startSample = Math.max(0, Math.round(window.startMs / 1000 * ALIGNMENT_SAMPLE_RATE))
               const endSample = Math.min(samples.length, Math.round(window.endMs / 1000 * ALIGNMENT_SAMPLE_RATE))
               const slice = samples.subarray(startSample, endSample)
               const text = window.segments.map(s => s.text).join('')
+
+              // Log immediately before the ONNX call. If the process dies
+              // here (OOM etc.), the last log line will pinpoint exactly
+              // which window crashed us.
+              fileTranscribeLog('alignment.window.infer.start', {
+                jobId,
+                chunk: i + 1,
+                window: w + 1,
+                of: windows.length,
+                windowMs: { start: window.startMs, end: window.endMs },
+                samples: slice.length,
+                segmentCount: window.segments.length,
+                charCount: Array.from(text).length,
+                textPreview: text.slice(0, 30),
+                mem: memSnapshotMB(),
+              })
+              const winStart = Date.now()
+
               const charTimes = await this.forcedAligner.forcedAlignSamples(slice, text)
+
+              fileTranscribeLog('alignment.window.infer.done', {
+                jobId,
+                chunk: i + 1,
+                window: w + 1,
+                inferMs: Date.now() - winStart,
+                charsAligned: charTimes.length,
+                mem: memSnapshotMB(),
+              })
+
               // Shift slice-local ms back to chunk-local ms.
               const shifted = charTimes.map(ct => ({
                 char: ct.char,
@@ -627,11 +657,20 @@ export class FileTranscriptionManager {
             }
             chunkSegments = realigned
             alignedChunks++
-          } catch (error) {
-            fileTranscribeLog('alignment.fallback', {
+            fileTranscribeLog('alignment.chunk.done', {
               jobId,
               chunk: i + 1,
-              error: error instanceof Error ? error.message : String(error)
+              alignChunkMs: Date.now() - alignChunkStart,
+              segmentCount: chunkSegments.length,
+            })
+          } catch (error) {
+            fileTranscribeLog('alignment.chunk.fallback', {
+              jobId,
+              chunk: i + 1,
+              alignChunkMs: Date.now() - alignChunkStart,
+              error: error instanceof Error ? error.message : String(error),
+              stack: error instanceof Error ? error.stack : undefined,
+              mem: memSnapshotMB(),
             })
             failedAlignmentChunks++
           }

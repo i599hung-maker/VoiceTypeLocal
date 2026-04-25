@@ -13,7 +13,8 @@ import type {
   WhisperModelName,
   WhisperModelProgress,
   WhisperModelStatus,
-  LocalLLMStatus
+  LocalLLMStatus,
+  AlignmentModelStatus
 } from '../shared/types'
 
 const api = {
@@ -52,6 +53,12 @@ const api = {
   cancelLocalLLMDownload: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_CANCEL_DOWNLOAD),
   deleteLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DELETE),
   getComputeDiagnostics: (): Promise<ComputeDiagnostics> => ipcRenderer.invoke(IPC.COMPUTE_DIAGNOSTICS),
+
+  // Alignment model (wav2vec2-CTC for forced alignment)
+  getAlignmentModelStatus: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_STATUS),
+  downloadAlignmentModel: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_DOWNLOAD),
+  cancelAlignmentModelDownload: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_CANCEL_DOWNLOAD),
+  deleteAlignmentModel: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_DELETE),
 
   // File transcription
   pickFileToTranscribe: (): Promise<FileTranscribePickResult | null> =>
@@ -143,6 +150,11 @@ const api = {
     const listener = (_event: unknown, status: LocalLLMStatus) => callback(status)
     ipcRenderer.on(IPC.LOCAL_LLM_PROGRESS, listener)
     return () => ipcRenderer.removeListener(IPC.LOCAL_LLM_PROGRESS, listener)
+  },
+  onAlignmentModelProgress: (callback: (status: AlignmentModelStatus) => void) => {
+    const listener = (_event: unknown, status: AlignmentModelStatus) => callback(status)
+    ipcRenderer.on(IPC.ALIGNMENT_MODEL_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(IPC.ALIGNMENT_MODEL_PROGRESS, listener)
   },
   onAudioLevel: (callback: (level: number) => void) => {
     const listener = (_event: unknown, level: number) => callback(level)

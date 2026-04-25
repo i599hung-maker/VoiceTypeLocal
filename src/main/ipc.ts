@@ -21,6 +21,7 @@ import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
 import { WhisperServerManager } from './transcription/whisper-server'
 import { FileTranscriptionManager } from './transcription/file-transcription'
+import { ForcedAlignerManager } from './transcription/forced-aligner'
 import { correctTranscriptionLocal, onLocalModelFileChanged } from './llm/local-llm'
 import {
   getLocalLLMStatus,
@@ -56,6 +57,8 @@ export function registerIpcHandlers(
 ): { toggleRecording: () => Promise<void>; cancelRecording: () => Promise<RecordingResult> } {
   let recorder: AudioRecorder | null = null
   let isRecording = false
+
+  const forcedAligner = new ForcedAlignerManager()
 
   const fileTranscriptionManager = new FileTranscriptionManager(
     store,
@@ -301,6 +304,28 @@ export function registerIpcHandlers(
     }
 
     return buildModelStatus()
+  })
+
+  // --- Alignment model (wav2vec2-CTC for forced alignment) ---
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_STATUS, () => forcedAligner.getStatus())
+
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_DOWNLOAD, async () => {
+    return forcedAligner.download(status => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(IPC.ALIGNMENT_MODEL_PROGRESS, status)
+      }
+    })
+  })
+
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_CANCEL_DOWNLOAD, () => {
+    forcedAligner.cancelDownload()
+    return forcedAligner.getStatus()
+  })
+
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_DELETE, () => {
+    forcedAligner.delete()
+    return forcedAligner.getStatus()
   })
 
   // --- Local LLM (Gemma 4 E4B) ---

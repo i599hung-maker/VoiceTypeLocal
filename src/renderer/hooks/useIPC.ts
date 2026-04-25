@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import type {
+  AlignmentModelStatus,
   AppSettingsData,
   DictionaryEntry,
   FileTranscribeProgress,
@@ -135,6 +136,39 @@ export function useFileTranscribeQueue() {
   }, [])
 
   return { queueStatus, removeItem, clearQueue, reorder }
+}
+
+export function useAlignmentModelStatus() {
+  const [status, setStatus] = useState<AlignmentModelStatus>({ state: 'not-downloaded' })
+
+  useEffect(() => {
+    let mounted = true
+    void window.api.getAlignmentModelStatus().then(s => {
+      if (mounted) setStatus(s)
+    })
+    const off = window.api.onAlignmentModelProgress((s: AlignmentModelStatus) => setStatus(s))
+    return () => { mounted = false; off() }
+  }, [])
+
+  const download = useCallback(async () => {
+    const s = await window.api.downloadAlignmentModel()
+    setStatus(s)
+    return s
+  }, [])
+
+  const cancel = useCallback(async () => {
+    const s = await window.api.cancelAlignmentModelDownload()
+    setStatus(s)
+    return s
+  }, [])
+
+  const remove = useCallback(async () => {
+    const s = await window.api.deleteAlignmentModel()
+    setStatus(s)
+    return s
+  }, [])
+
+  return { status, download, cancel, delete: remove }
 }
 
 export function useRecordingStatus() {

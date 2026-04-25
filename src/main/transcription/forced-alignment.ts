@@ -163,6 +163,12 @@ export async function loadAlignmentSession(
   const ortSession = await ort.InferenceSession.create(modelPath, {
     executionProviders: ['cpu'],
     graphOptimizationLevel: 'all',
+    // Disable ONNX's internal memory pool / pattern caching. Without these,
+    // long-running processes accumulate native memory across many
+    // forcedAlign calls until BFCArena traps. We pay a small per-call
+    // alloc cost in exchange for stable memory across thousands of calls.
+    enableCpuMemArena: false,
+    enableMemPattern: false,
   })
 
   const rawVocab = JSON.parse(readFileSync(vocabPath, 'utf8')) as Record<string, number>

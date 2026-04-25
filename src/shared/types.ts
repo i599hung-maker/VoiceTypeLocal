@@ -4,6 +4,8 @@ export type WhisperModelName = 'base' | 'small' | 'medium' | 'large-v3-turbo'
 export type WhisperComputeType = 'cpu' | 'cuda'
 export type WhisperServerIdleTimeoutMinutes = 15 | 30 | 60 | 120 | 180
 
+export type AlignmentStatus = 'aligned' | 'partial' | 'fallback'
+
 export const LOCAL_LLM_MODEL_ID = 'gemma-4-E4B-it-Q8_0'
 export const LOCAL_LLM_MODEL_LABEL = 'Gemma 4 E4B (Q8_0)'
 
@@ -134,6 +136,7 @@ export interface FileTranscriptionRecord {
     llmMs: number | null
     totalMs: number
   }
+  alignmentStatus?: AlignmentStatus  // undefined for records created before this feature
 }
 
 export type FileTranscribeStage =
@@ -235,6 +238,14 @@ export interface LocalLLMStatus {
   error?: string
 }
 
+export interface AlignmentModelStatus {
+  state: 'not-downloaded' | 'downloading' | 'ready' | 'error'
+  progress?: number       // 0-100, only when downloading
+  bytesDownloaded?: number
+  totalBytes?: number
+  error?: string
+}
+
 export interface ComputeRuntimeStatus {
   active: boolean
   effectiveComputeType: WhisperComputeType | null
@@ -320,6 +331,13 @@ export const IPC = {
   LOCAL_LLM_DELETE: 'local-llm:delete',
   LOCAL_LLM_PROGRESS: 'local-llm:progress',
   COMPUTE_DIAGNOSTICS: 'compute:diagnostics',
+
+  // Alignment model
+  ALIGNMENT_MODEL_STATUS: 'alignment-model:status',
+  ALIGNMENT_MODEL_DOWNLOAD: 'alignment-model:download',
+  ALIGNMENT_MODEL_CANCEL_DOWNLOAD: 'alignment-model:cancel-download',
+  ALIGNMENT_MODEL_DELETE: 'alignment-model:delete',
+  ALIGNMENT_MODEL_PROGRESS: 'alignment-model:progress',
 
   // File transcription (upload audio/video)
   FILE_TRANSCRIBE_PICK: 'file-transcribe:pick',

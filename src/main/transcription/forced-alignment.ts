@@ -9,6 +9,7 @@
 
 import * as ort from 'onnxruntime-node'
 import { readFileSync } from 'fs'
+import type { TranscriptSegment } from '../../shared/types'
 
 const NEG_INF = -1e30  // Float32 won't survive -Infinity in arithmetic
 
@@ -258,6 +259,40 @@ export async function forcedAlign(
       ? Math.round(firstFrames[i + 1] * session.hopMs)
       : Math.round(T * session.hopMs)
     out.push({ char: chars[i], startMs, endMs: Math.max(startMs, endMs) })
+  }
+  return out
+}
+
+/**
+ * Replace each segment's startMs/endMs with timestamps derived from
+ * per-character alignment. Pure transform.
+ *
+ * Throws if the total char count of segments doesn't match the provided
+ * char timestamp array — caller should fall back to original segments.
+ */
+export function applyAlignmentToSegments(
+  segments: TranscriptSegment[],
+  charTimestamps: CharTimestamp[]
+): TranscriptSegment[] {
+  const totalChars = segments.reduce((sum, s) => sum + Array.from(s.text).length, 0)
+  if (totalChars !== charTimestamps.length) {
+    throw new Error(
+      `alignment: char count mismatch (segments=${totalChars}, aligned=${charTimestamps.length})`
+    )
+  }
+
+  const out: TranscriptSegment[] = []
+  let cursor = 0
+  for (const seg of segments) {
+    const segChars = Array.from(seg.text)
+    if (segChars.length === 0) {
+      out.push({ ...seg })
+      continue
+    }
+    const start = charTimestamps[cursor].startMs
+    const end = charTimestamps[cursor + segChars.length - 1].endMs
+    out.push({ startMs: start, endMs: Math.max(start, end), text: seg.text })
+    cursor += segChars.length
   }
   return out
 }

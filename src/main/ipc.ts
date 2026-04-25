@@ -63,6 +63,7 @@ export function registerIpcHandlers(
   const fileTranscriptionManager = new FileTranscriptionManager(
     store,
     whisperManager,
+    forcedAligner,
     getMainWindow
   )
 

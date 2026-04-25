@@ -23,6 +23,8 @@ import { decodeMediaToWav, readWavInfo, readWavSliceAsWav } from './media-decode
 import { enhanceAudio } from './audio-enhancement'
 import { groupIntoParagraphs } from './segment-paragrapher'
 import { filterHallucinatedSegments } from './hallucination-filter'
+import { applyAlignmentToSegments } from './forced-alignment'
+import type { ForcedAlignerManager } from './forced-aligner'
 
 /** ~5-minute chunks balance whisper memory use and progress granularity. */
 const CHUNK_SECONDS = 5 * 60
@@ -65,6 +67,7 @@ export class FileTranscriptionManager {
   constructor(
     private readonly store: StoreManager,
     private readonly whisperManager: WhisperManager,
+    private readonly forcedAligner: ForcedAlignerManager,
     private readonly getMainWindow: () => BrowserWindow | null
   ) { }
 
@@ -506,6 +509,9 @@ export class FileTranscriptionManager {
     // 2) Chunk & transcribe.
     let segments: TranscriptSegment[] = []
     let asrMs = 0
+    const alignmentEnabled = this.forcedAligner.isDownloaded()
+    let alignedChunks = 0
+    let failedAlignmentChunks = 0
     try {
       const wavInfo = readWavInfo(activeWavPath)
       const chunks = planChunks(durationSeconds, CHUNK_SECONDS, CHUNK_OVERLAP_SECONDS)
@@ -583,6 +589,28 @@ export class FileTranscriptionManager {
           chunkMs,
           segmentCount: chunkSegments.length
         })
+
+        // Forced-alignment pass: re-time chunkSegments using wav2vec2.
+        // Operates on chunk-local timestamps (before global offset is applied).
+        // Failures fall back to whisper's original timestamps for this chunk.
+        if (alignmentEnabled && chunkSegments.length > 0) {
+          try {
+            const text = chunkSegments.map(s => s.text).join('')
+            const charTimestamps = await this.forcedAligner.forcedAlign(chunkWav, text)
+            chunkSegments = applyAlignmentToSegments(chunkSegments, charTimestamps)
+            alignedChunks++
+          } catch (error) {
+            fileTranscribeLog('alignment.fallback', {
+              jobId,
+              chunk: i + 1,
+              error: error instanceof Error ? error.message : String(error)
+            })
+            failedAlignmentChunks++
+          }
+        } else if (alignmentEnabled) {
+          // empty chunk: nothing to align, count as success (no fallback)
+          alignedChunks++
+        }
 
         const offsetMs = Math.round(chunk.startSec * 1000)
         const globalized = chunkSegments.map(seg => ({
@@ -672,6 +700,18 @@ export class FileTranscriptionManager {
     emitStage('finalizing', { progress: 0.98, message: '儲存中...' })
     const rawText = paragraphs.map(p => p.text).join('\n\n').trim()
 
+    // Aggregate per-chunk alignment outcomes into a single record-level status.
+    let alignmentStatus: 'aligned' | 'partial' | 'fallback'
+    if (!alignmentEnabled) {
+      alignmentStatus = 'fallback'
+    } else if (failedAlignmentChunks === 0 && alignedChunks > 0) {
+      alignmentStatus = 'aligned'
+    } else if (alignedChunks > 0) {
+      alignmentStatus = 'partial'
+    } else {
+      alignmentStatus = 'fallback'
+    }
+
     let audioFileName: string | null = null
     if (options.keepAudio) {
       try {
@@ -694,6 +734,7 @@ export class FileTranscriptionManager {
       llmCorrected: llmMs !== null,
       llmModel,
       audioFileName,
+      alignmentStatus,
       createdAt: new Date().toISOString(),
       timing: {
         decodeMs,

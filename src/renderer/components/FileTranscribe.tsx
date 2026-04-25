@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   FileTranscribeOptions,
-  FileTranscribeOutputFormat,
   FileTranscribeProgress,
-  FileTranscriptionRecord
+  FileTranscriptionRecord,
+  QueuedFileItem
 } from '../../shared/types'
-import { useFileTranscribeProgress, useFileTranscriptions } from '../hooks/useIPC'
+import { useFileTranscribeProgress, useFileTranscribeQueue, useFileTranscriptions } from '../hooks/useIPC'
 import { useToast } from './Toast'
 
 type SelectedFile = { path: string; fileName: string; sizeBytes: number }
@@ -15,9 +15,10 @@ export default function FileTranscribe() {
   const { toast } = useToast()
   const { records, reload, remove } = useFileTranscriptions()
   const { progress, reset: resetProgress } = useFileTranscribeProgress()
+  const { queueStatus, removeItem: removeQueueItem, clearQueue } = useFileTranscribeQueue()
 
-  const [selected, setSelected] = useState<SelectedFile | null>(null)
-  const [outputFormat, setOutputFormat] = useState<FileTranscribeOutputFormat>('timestamped')
+  const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([])
+  const [enhanceAudio, setEnhanceAudio] = useState(false)
   const [useLLMCorrection, setUseLLMCorrection] = useState(false)
   const [keepAudio, setKeepAudio] = useState(false)
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
@@ -25,6 +26,75 @@ export default function FileTranscribe() {
   const [viewing, setViewing] = useState<FileTranscriptionRecord | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>('timestamped')
   const [llmJobId, setLlmJobId] = useState<string | null>(null)
+  const [playingId, setPlayingId] = useState<string | null>(null)
+  const [audioState, setAudioState] = useState<{ currentMs: number; durationMs: number; paused: boolean }>({
+    currentMs: 0,
+    durationMs: 0,
+    paused: true
+  })
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const audioUrlRef = useRef<string | null>(null)
+
+  const stopAudio = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current = null
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current)
+      audioUrlRef.current = null
+    }
+    setPlayingId(null)
+    setAudioState({ currentMs: 0, durationMs: 0, paused: true })
+  }, [])
+
+  const playAudio = useCallback(async (record: FileTranscriptionRecord, startMs?: number) => {
+    // Same record, no explicit seek → toggle stop
+    if (playingId === record.id && startMs === undefined) {
+      stopAudio()
+      return
+    }
+    // Same record, with seek → just seek (and resume if paused)
+    if (playingId === record.id && audioRef.current) {
+      audioRef.current.currentTime = Math.max(0, (startMs ?? 0) / 1000)
+      if (audioRef.current.paused) void audioRef.current.play()
+      return
+    }
+    // New playback
+    stopAudio()
+    if (!record.audioFileName) return
+    const buffer = await window.api.getFileTranscriptionAudio(record.audioFileName)
+    const blob = new Blob([buffer], { type: 'audio/wav' })
+    const url = URL.createObjectURL(blob)
+    audioUrlRef.current = url
+    const audio = new Audio(url)
+    audio.addEventListener('loadedmetadata', () => {
+      setAudioState(s => ({ ...s, durationMs: audio.duration * 1000 }))
+      if (startMs && startMs > 0) audio.currentTime = startMs / 1000
+    })
+    audio.addEventListener('timeupdate', () => {
+      setAudioState(s => ({ ...s, currentMs: audio.currentTime * 1000 }))
+    })
+    audio.addEventListener('play', () => setAudioState(s => ({ ...s, paused: false })))
+    audio.addEventListener('pause', () => setAudioState(s => ({ ...s, paused: true })))
+    audio.addEventListener('ended', () => setAudioState(s => ({ ...s, paused: true })))
+    audioRef.current = audio
+    setPlayingId(record.id)
+    void audio.play()
+  }, [playingId, stopAudio])
+
+  const seekAudioMs = useCallback((ms: number) => {
+    if (audioRef.current) {
+      audioRef.current.currentTime = Math.max(0, ms / 1000)
+    }
+  }, [])
+
+  const togglePlayPause = useCallback(() => {
+    const a = audioRef.current
+    if (!a) return
+    if (a.paused) void a.play()
+    else a.pause()
+  }, [])
 
   // On mount: ask main if there's an active job. If so, restore UI to
   // processing state so switching sidebars doesn't lose the view.
@@ -33,11 +103,6 @@ export default function FileTranscribe() {
     void window.api.getActiveFileTranscribeJob().then(active => {
       if (cancelled || !active) return
       setCurrentJobId(active.jobId)
-      setSelected({
-        path: '',
-        fileName: active.fileName,
-        sizeBytes: 0
-      })
       setResumedProgress(active.lastProgress)
     })
     return () => { cancelled = true }
@@ -54,10 +119,13 @@ export default function FileTranscribe() {
         setLlmJobId(null)
         toast('LLM 修正完成', 'success')
       } else {
-        setViewing(progress.record)
-        setViewMode(normalizeViewMode(progress.record.outputFormat))
+        // Only auto-open if queue has no more pending items
+        const hasPending = queueStatus.items.some(q => q.status === 'pending')
+        if (!hasPending) {
+          setViewing(progress.record)
+          setViewMode(normalizeViewMode(progress.record.outputFormat))
+        }
         setCurrentJobId(null)
-        setSelected(null)
       }
       void reload()
     } else if (progress.stage === 'error') {
@@ -68,46 +136,64 @@ export default function FileTranscribe() {
       if (isLLMJob) setLlmJobId(null)
       else setCurrentJobId(null)
     }
-  }, [progress, reload, toast, llmJobId])
+  }, [progress, reload, toast, llmJobId, queueStatus.items])
 
   const pickFile = useCallback(async () => {
-    const result = await window.api.pickFileToTranscribe()
-    if (result) setSelected(result)
+    const results = await window.api.pickMultipleFiles()
+    if (results.length > 0) {
+      setSelectedFiles(prev => {
+        const existingPaths = new Set(prev.map(f => f.path))
+        const newFiles = results.filter(f => !existingPaths.has(f.path))
+        return [...prev, ...newFiles]
+      })
+    }
   }, [])
 
   const onDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault()
-    const file = e.dataTransfer.files[0]
-    if (!file) return
-    // Electron exposes `path` on DataTransfer File instances.
-    const path = (file as unknown as { path?: string }).path
-    if (!path) {
-      toast('無法取得檔案路徑，請用「選擇檔案」按鈕。', 'error')
-      return
+    const files = Array.from(e.dataTransfer.files)
+    if (files.length === 0) return
+    const newFiles: SelectedFile[] = []
+    for (const file of files) {
+      const path = (file as unknown as { path?: string }).path
+      if (!path) {
+        toast('無法取得檔案路徑，請用「選擇檔案」按鈕。', 'error')
+        return
+      }
+      newFiles.push({ path, fileName: file.name, sizeBytes: file.size })
     }
-    setSelected({ path, fileName: file.name, sizeBytes: file.size })
+    setSelectedFiles(prev => {
+      const existingPaths = new Set(prev.map(f => f.path))
+      const deduped = newFiles.filter(f => !existingPaths.has(f.path))
+      return [...prev, ...deduped]
+    })
   }, [toast])
 
   const start = useCallback(async () => {
-    if (!selected) return
+    if (selectedFiles.length === 0) return
     resetProgress()
     try {
       const options: FileTranscribeOptions = {
-        outputFormat,
+        outputFormat: 'timestamped',
         useLLMCorrection,
-        keepAudio
+        keepAudio,
+        enhanceAudio
       }
-      const { jobId } = await window.api.startFileTranscription(selected.path, options)
-      setCurrentJobId(jobId)
+      await window.api.enqueueMultiFileTranscription(selectedFiles, options)
+      setSelectedFiles([])
+      toast(`已加入 ${selectedFiles.length} 個檔案到佇列`, 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     }
-  }, [selected, outputFormat, useLLMCorrection, keepAudio, resetProgress, toast])
+  }, [selectedFiles, useLLMCorrection, keepAudio, enhanceAudio, resetProgress, toast])
 
   const cancel = useCallback(async () => {
-    if (!currentJobId) return
-    await window.api.cancelFileTranscription(currentJobId)
-  }, [currentJobId])
+    await clearQueue()
+  }, [clearQueue])
+
+  const removeSelectedFile = useCallback((idx: number) => {
+    setSelectedFiles(prev => prev.filter((_, i) => i !== idx))
+  }, [])
 
   const openRecord = (record: FileTranscriptionRecord): void => {
     setViewing(record)
@@ -136,35 +222,50 @@ export default function FileTranscribe() {
         onApplyLLM={applyLLM}
         llmApplying={llmJobId !== null}
         llmProgress={llmJobId !== null ? progress : null}
+        onPlayAudio={playAudio}
+        playingId={playingId}
+        audioState={audioState}
+        onSeek={seekAudioMs}
+        onTogglePlayPause={togglePlayPause}
       />
     )
   }
 
-  const isProcessing = currentJobId !== null && progress?.stage !== 'done'
+  const hasQueueItems = queueStatus.items.length > 0
+  const activeQueueItem = queueStatus.items.find(q => q.status === 'active')
+  const isProcessing = activeQueueItem !== undefined || (currentJobId !== null && progress?.stage !== 'done')
   const displayedProgress = progress ?? resumedProgress
 
   return (
     <div className="flex-1 max-w-5xl mx-auto w-full px-8 py-10">
       <header className="mb-8">
         <h2 className="text-3xl font-extrabold text-slate-900 tracking-tight mb-2">檔案轉錄</h2>
-        <p className="text-slate-500 font-medium">上傳音訊或影片檔案，轉成帶時間戳記的逐字稿。</p>
+        <p className="text-slate-500 font-medium">上傳音訊或影片檔案，轉成帶時間戳記的逐字稿。支援多檔批次轉錄。</p>
       </header>
 
-      {isProcessing ? (
-        <ProcessingPanel progress={displayedProgress} fileName={selected?.fileName} onCancel={cancel} />
-      ) : (
-        <IdlePanel
-          selected={selected}
-          outputFormat={outputFormat}
-          onOutputFormat={setOutputFormat}
-          useLLMCorrection={useLLMCorrection}
-          onUseLLMCorrection={setUseLLMCorrection}
-          keepAudio={keepAudio}
-          onKeepAudio={setKeepAudio}
-          onPick={pickFile}
-          onClear={() => setSelected(null)}
-          onDrop={onDrop}
-          onStart={start}
+      <IdlePanel
+        selectedFiles={selectedFiles}
+        enhanceAudio={enhanceAudio}
+        onEnhanceAudio={setEnhanceAudio}
+        useLLMCorrection={useLLMCorrection}
+        onUseLLMCorrection={setUseLLMCorrection}
+        keepAudio={keepAudio}
+        onKeepAudio={setKeepAudio}
+        onPick={pickFile}
+        onClear={() => setSelectedFiles([])}
+        onRemoveFile={removeSelectedFile}
+        onDrop={onDrop}
+        onStart={start}
+      />
+
+      {hasQueueItems && (
+        <QueuePanel
+          items={queueStatus.items}
+          progress={displayedProgress}
+          onRemove={removeQueueItem}
+          onClear={clearQueue}
+          onOpenRecord={openRecord}
+          records={records}
         />
       )}
 
@@ -205,13 +306,30 @@ export default function FileTranscribe() {
                     <span>{new Date(r.createdAt).toLocaleString('zh-TW')}</span>
                   </div>
                 </div>
-                <button
-                  className="opacity-0 group-hover:opacity-100 p-2 text-slate-400 hover:text-red-500 transition-all cursor-pointer"
-                  onClick={e => { e.stopPropagation(); void remove(r.id) }}
-                  title="刪除"
-                >
-                  <span className="material-symbols-outlined text-lg">delete</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  {r.audioFileName && (
+                    <button
+                      onClick={e => { e.stopPropagation(); void playAudio(r) }}
+                      className={`p-2 rounded-lg transition-all cursor-pointer ${
+                        playingId === r.id
+                          ? 'text-zinc-900 bg-zinc-100'
+                          : 'text-slate-400 hover:text-zinc-900 hover:bg-zinc-50'
+                      }`}
+                      title={playingId === r.id ? '停止播放' : '播放音訊'}
+                    >
+                      <span className="material-symbols-outlined text-lg">
+                        {playingId === r.id ? 'stop' : 'play_arrow'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    className="opacity-0 group-hover:opacity-100 p-2 text-slate-400 hover:text-red-500 transition-all cursor-pointer"
+                    onClick={e => { e.stopPropagation(); void remove(r.id) }}
+                    title="刪除"
+                  >
+                    <span className="material-symbols-outlined text-lg">delete</span>
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -222,19 +340,21 @@ export default function FileTranscribe() {
 }
 
 function IdlePanel(props: {
-  selected: SelectedFile | null
-  outputFormat: FileTranscribeOutputFormat
-  onOutputFormat: (v: FileTranscribeOutputFormat) => void
+  selectedFiles: SelectedFile[]
+  enhanceAudio: boolean
+  onEnhanceAudio: (v: boolean) => void
   useLLMCorrection: boolean
   onUseLLMCorrection: (v: boolean) => void
   keepAudio: boolean
   onKeepAudio: (v: boolean) => void
   onPick: () => void
   onClear: () => void
+  onRemoveFile: (idx: number) => void
   onDrop: (e: React.DragEvent) => void
   onStart: () => void
 }) {
-  const { selected } = props
+  const { selectedFiles } = props
+  const hasFiles = selectedFiles.length > 0
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-8 shadow-sm">
@@ -245,56 +365,69 @@ function IdlePanel(props: {
         className="border-2 border-dashed border-slate-200 rounded-xl p-10 text-center hover:border-primary/40 hover:bg-primary/[0.02] transition-colors cursor-pointer"
         onClick={props.onPick}
       >
-        {selected ? (
-          <div>
-            <span className="material-symbols-outlined text-4xl text-primary block mb-2">audio_file</span>
-            <p className="font-semibold text-slate-800">{selected.fileName}</p>
-            <p className="text-xs text-slate-500 mt-1">{formatBytes(selected.sizeBytes)}</p>
+        <span className="material-symbols-outlined text-5xl text-slate-300 block mb-2">
+          {hasFiles ? 'library_music' : 'upload_file'}
+        </span>
+        <p className="font-semibold text-slate-700">
+          {hasFiles ? '點擊或拖曳以加入更多檔案' : '拖曳檔案到此，或點擊選擇'}
+        </p>
+        <p className="text-xs text-slate-500 mt-1">
+          支援 mp3、m4a、wav、flac、mp4、mov、mkv 等格式　·　可多選
+        </p>
+      </div>
+
+      {/* Selected files list */}
+      {hasFiles && (
+        <div className="mt-4">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-sm font-semibold text-slate-700">
+              已選擇 {selectedFiles.length} 個檔案
+            </span>
             <button
-              className="mt-3 text-xs text-slate-500 hover:text-slate-700 underline cursor-pointer"
-              onClick={e => { e.stopPropagation(); props.onClear() }}
+              className="text-xs text-slate-500 hover:text-slate-700 underline cursor-pointer"
+              onClick={props.onClear}
             >
-              換一個檔案
+              全部清除
             </button>
           </div>
-        ) : (
-          <div>
-            <span className="material-symbols-outlined text-5xl text-slate-300 block mb-2">upload_file</span>
-            <p className="font-semibold text-slate-700">拖曳檔案到此，或點擊選擇</p>
-            <p className="text-xs text-slate-500 mt-1">
-              支援 mp3、m4a、wav、flac、mp4、mov、mkv 等格式
-            </p>
-          </div>
-        )}
-      </div>
+          <ul className="space-y-1.5 max-h-48 overflow-y-auto">
+            {selectedFiles.map((f, i) => (
+              <li
+                key={`${f.path}-${i}`}
+                className="flex items-center gap-3 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2"
+              >
+                <span className="material-symbols-outlined text-lg text-primary shrink-0">audio_file</span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-slate-800 truncate">{f.fileName}</p>
+                  <p className="text-xs text-slate-400">{formatBytes(f.sizeBytes)}</p>
+                </div>
+                <button
+                  className="p-1 text-slate-400 hover:text-red-500 transition-colors cursor-pointer shrink-0"
+                  onClick={() => props.onRemoveFile(i)}
+                  title="移除"
+                >
+                  <span className="material-symbols-outlined text-base">close</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Options */}
       <div className="mt-6 space-y-5">
-        <div>
-          <label className="text-xs font-bold uppercase tracking-widest text-slate-500 mb-2 block">
-            輸出格式
-          </label>
-          <div className="grid grid-cols-3 gap-2">
-            <FormatOption
-              active={props.outputFormat === 'segment'}
-              label="逐句時間"
-              desc="每句一行"
-              onClick={() => props.onOutputFormat('segment')}
-            />
-            <FormatOption
-              active={props.outputFormat === 'timestamped'}
-              label="段落時間"
-              desc="附段落時間"
-              onClick={() => props.onOutputFormat('timestamped')}
-            />
-            <FormatOption
-              active={props.outputFormat === 'paragraph'}
-              label="純段落"
-              desc="連續文字"
-              onClick={() => props.onOutputFormat('paragraph')}
-            />
-          </div>
-        </div>
+        <label className="flex items-center gap-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={props.enhanceAudio}
+            onChange={e => props.onEnhanceAudio(e.target.checked)}
+            className="w-4 h-4"
+          />
+          <span className="text-sm font-medium text-slate-700">
+            音訊增強（降噪 + 音量正規化）
+            <span className="text-xs text-slate-500 ml-2">(實驗中；建議在手機/吵雜環境錄音時開啟)</span>
+          </span>
+        </label>
 
         <label className="flex items-center gap-3 cursor-pointer">
           <input
@@ -324,13 +457,146 @@ function IdlePanel(props: {
       </div>
 
       <button
-        disabled={!selected}
+        disabled={!hasFiles}
         onClick={props.onStart}
         className="mt-8 w-full py-3 bg-zinc-900 hover:bg-zinc-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold rounded-xl transition-all active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
       >
-        開始轉錄
+        {hasFiles
+          ? selectedFiles.length === 1
+            ? '開始轉錄'
+            : `開始轉錄 ${selectedFiles.length} 個檔案`
+          : '開始轉錄'}
       </button>
     </div>
+  )
+}
+
+function QueuePanel(props: {
+  items: QueuedFileItem[]
+  progress: FileTranscribeProgress | null
+  onRemove: (queueId: string) => void
+  onClear: () => void
+  onOpenRecord: (record: FileTranscriptionRecord) => void
+  records: FileTranscriptionRecord[]
+}) {
+  const { items, progress } = props
+  const pendingCount = items.filter(q => q.status === 'pending').length
+  const activeItem = items.find(q => q.status === 'active')
+  const doneCount = items.filter(q => q.status === 'done').length
+
+  const statusIcon = (status: QueuedFileItem['status']) => {
+    switch (status) {
+      case 'active': return 'sync'
+      case 'done': return 'check_circle'
+      case 'error': return 'error'
+      case 'cancelled': return 'cancel'
+      default: return 'hourglass_empty'
+    }
+  }
+
+  const statusColor = (status: QueuedFileItem['status']) => {
+    switch (status) {
+      case 'active': return 'text-blue-500'
+      case 'done': return 'text-emerald-500'
+      case 'error': return 'text-red-500'
+      case 'cancelled': return 'text-slate-400'
+      default: return 'text-slate-400'
+    }
+  }
+
+  const statusLabel = (status: QueuedFileItem['status']) => {
+    switch (status) {
+      case 'active': return '處理中'
+      case 'done': return '完成'
+      case 'error': return '失敗'
+      case 'cancelled': return '已取消'
+      default: return '等待中'
+    }
+  }
+
+  return (
+    <section className="mt-6 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+      <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center gap-2">
+          <span className="material-symbols-outlined text-lg text-primary">queue_music</span>
+          <h3 className="text-lg font-bold text-slate-900">轉錄佇列</h3>
+          <span className="text-xs text-slate-500 ml-1">
+            {doneCount}/{items.length} 完成
+            {pendingCount > 0 && ` · ${pendingCount} 等待中`}
+          </span>
+        </div>
+        <button
+          onClick={props.onClear}
+          className="text-xs text-slate-500 hover:text-red-500 font-semibold transition-colors cursor-pointer"
+        >
+          清空佇列
+        </button>
+      </div>
+
+      {/* Active item progress */}
+      {activeItem && progress && (
+        <div className="mb-4 p-4 bg-blue-50 border border-blue-100 rounded-xl">
+          <div className="flex items-center gap-2 mb-2">
+            <span className="material-symbols-outlined text-base text-blue-500 animate-spin">sync</span>
+            <span className="text-sm font-semibold text-blue-700 truncate flex-1">{activeItem.fileName}</span>
+            <span className="text-xs font-bold text-blue-600">{Math.round((progress.progress ?? 0) * 100)}%</span>
+          </div>
+          <div className="h-1.5 bg-blue-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-blue-500 transition-all duration-200"
+              style={{ width: `${Math.max(2, Math.round((progress.progress ?? 0) * 100))}%` }}
+            />
+          </div>
+          {progress.message && (
+            <p className="mt-1.5 text-xs text-blue-600">{progress.message}</p>
+          )}
+        </div>
+      )}
+
+      <ul className="space-y-1.5">
+        {items.map(item => (
+          <li
+            key={item.queueId}
+            className={`flex items-center gap-3 rounded-lg px-3 py-2 transition-colors ${
+              item.status === 'active' ? 'bg-blue-50/50' : 'bg-slate-50'
+            } ${item.status === 'done' ? 'cursor-pointer hover:bg-slate-100' : ''}`}
+            onClick={() => {
+              if (item.status === 'done' && item.jobId) {
+                const record = props.records.find(r => r.id === item.jobId)
+                if (record) props.onOpenRecord(record)
+              }
+            }}
+          >
+            <span className={`material-symbols-outlined text-lg shrink-0 ${statusColor(item.status)} ${
+              item.status === 'active' ? 'animate-spin' : ''
+            }`}>
+              {statusIcon(item.status)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-slate-800 truncate">{item.fileName}</p>
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <span>{formatBytes(item.sizeBytes)}</span>
+                <span>·</span>
+                <span>{statusLabel(item.status)}</span>
+                {item.error && <span className="text-red-500">— {item.error}</span>}
+              </div>
+            </div>
+            {item.status === 'pending' && (
+              <button
+                className="p-1 text-slate-400 hover:text-red-500 transition-colors cursor-pointer shrink-0"
+                onClick={e => { e.stopPropagation(); props.onRemove(item.queueId) }}
+                title="移除"
+              >
+                <span className="material-symbols-outlined text-base">close</span>
+              </button>
+            )}
+            {item.status === 'done' && (
+              <span className="material-symbols-outlined text-base text-slate-300 shrink-0">chevron_right</span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -353,21 +619,6 @@ function normalizeViewMode(format: FileTranscriptionRecord['outputFormat']): Vie
   return 'timestamped'
 }
 
-function FormatOption(props: { active: boolean; label: string; desc: string; onClick: () => void }) {
-  return (
-    <button
-      onClick={props.onClick}
-      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-        props.active
-          ? 'border-primary bg-primary/5 text-slate-900'
-          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-      }`}
-    >
-      <div className="font-bold text-sm">{props.label}</div>
-      <div className="text-xs text-slate-500 mt-0.5">{props.desc}</div>
-    </button>
-  )
-}
 
 function ProcessingPanel(props: {
   progress: FileTranscribeProgress | null
@@ -426,9 +677,15 @@ function ResultView(props: {
   onApplyLLM: () => void
   llmApplying: boolean
   llmProgress: FileTranscribeProgress | null
+  onPlayAudio: (record: FileTranscriptionRecord, startMs?: number) => void
+  playingId: string | null
+  audioState: { currentMs: number; durationMs: number; paused: boolean }
+  onSeek: (ms: number) => void
+  onTogglePlayPause: () => void
 }) {
   const { record } = props
   const { toast } = useToast()
+  const isPlayingThis = props.playingId === record.id
 
   // Both views are always available since we always capture segments + paragraphs.
   // The initial outputFormat selection just determines the default mode.
@@ -453,6 +710,23 @@ function ResultView(props: {
     }
     return record.paragraphs.map((p, i) => ({ key: i, startMs: p.startMs, text: p.text }))
   }, [record.segments, record.paragraphs, effectiveMode])
+
+  // Index of the item currently being played (only meaningful when this record is playing)
+  const activeIdx = useMemo(() => {
+    if (!isPlayingThis) return -1
+    const cur = props.audioState.currentMs
+    let idx = -1
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].startMs <= cur) idx = i
+      else break
+    }
+    return idx
+  }, [items, isPlayingThis, props.audioState.currentMs])
+
+  const handleTimestampClick = (startMs: number) => {
+    if (isPlayingThis) props.onSeek(startMs)
+    else props.onPlayAudio(record, startMs)
+  }
 
   return (
     <div className="flex-1 max-w-5xl mx-auto w-full px-8 py-10">
@@ -506,6 +780,17 @@ function ResultView(props: {
             純文字
           </ToggleButton>
         </div>
+        {record.audioFileName && !isPlayingThis && (
+          <button
+            onClick={() => props.onPlayAudio(record)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer text-slate-700 bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+            title="播放音訊"
+          >
+            <span className="material-symbols-outlined text-base">play_arrow</span>
+            播放
+          </button>
+        )}
+
         <button onClick={copyAll} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer">
           <span className="material-symbols-outlined text-base">content_copy</span>
           複製全文
@@ -541,32 +826,116 @@ function ResultView(props: {
         </div>
       )}
 
-      <article className="space-y-5 bg-white border border-slate-200 rounded-2xl p-6">
+      {isPlayingThis && (
+        <AudioPlayerBar
+          currentMs={props.audioState.currentMs}
+          durationMs={props.audioState.durationMs || record.durationSeconds * 1000}
+          paused={props.audioState.paused}
+          onTogglePlayPause={props.onTogglePlayPause}
+          onSeek={props.onSeek}
+          onStop={() => props.onPlayAudio(record)}
+        />
+      )}
+
+      <article className="space-y-1 bg-white border border-slate-200 rounded-2xl p-6">
         {effectiveMode === 'segment' ? (
-          // Dense per-line layout matching SRT/video-editor subtitle style
           <div className="font-mono text-[14px] leading-7">
-            {items.map(item => (
-              <div key={item.key} className="flex gap-3">
-                <span className="text-slate-400 shrink-0 select-none">[{formatClock(item.startMs)}]</span>
-                <span className="text-slate-800">{item.text}</span>
-              </div>
-            ))}
+            {items.map((item, i) => {
+              const active = i === activeIdx
+              return (
+                <div
+                  key={item.key}
+                  className={`flex gap-3 px-2 -mx-2 rounded transition-colors ${active ? 'bg-amber-50' : ''}`}
+                >
+                  <button
+                    onClick={() => handleTimestampClick(item.startMs)}
+                    className="text-slate-400 hover:text-primary shrink-0 select-none cursor-pointer font-mono"
+                    title="點擊跳到此處播放"
+                  >
+                    [{formatClock(item.startMs)}]
+                  </button>
+                  <span className="text-slate-800">{item.text}</span>
+                </div>
+              )
+            })}
           </div>
         ) : (
-          items.map(item => (
-            <div key={item.key}>
-              {effectiveMode === 'timestamped' && (
-                <div className="text-xs font-mono font-bold text-slate-400 mb-1">
-                  [{formatClock(item.startMs)}]
+          <div className="space-y-5">
+            {items.map((item, i) => {
+              const active = i === activeIdx
+              return (
+                <div
+                  key={item.key}
+                  className={`px-3 -mx-3 py-1 rounded transition-colors ${active ? 'bg-amber-50' : ''}`}
+                >
+                  {effectiveMode === 'timestamped' && (
+                    <button
+                      onClick={() => handleTimestampClick(item.startMs)}
+                      className="text-xs font-mono font-bold text-slate-400 hover:text-primary mb-1 cursor-pointer"
+                      title="點擊跳到此處播放"
+                    >
+                      [{formatClock(item.startMs)}]
+                    </button>
+                  )}
+                  <p className="text-[15px] leading-relaxed text-slate-800 whitespace-pre-wrap">
+                    {item.text}
+                  </p>
                 </div>
-              )}
-              <p className="text-[15px] leading-relaxed text-slate-800 whitespace-pre-wrap">
-                {item.text}
-              </p>
-            </div>
-          ))
+              )
+            })}
+          </div>
         )}
       </article>
+    </div>
+  )
+}
+
+function AudioPlayerBar(props: {
+  currentMs: number
+  durationMs: number
+  paused: boolean
+  onTogglePlayPause: () => void
+  onSeek: (ms: number) => void
+  onStop: () => void
+}) {
+  const { currentMs, durationMs, paused } = props
+  const max = Math.max(1, durationMs)
+  return (
+    <div className="sticky top-3 z-20 mb-5 bg-white border border-slate-200 rounded-2xl shadow-md px-4 py-3">
+      <div className="flex items-center gap-3">
+        <button
+          onClick={props.onTogglePlayPause}
+          className="w-9 h-9 inline-flex items-center justify-center rounded-full bg-zinc-900 hover:bg-zinc-800 text-white transition-colors cursor-pointer shrink-0"
+          title={paused ? '播放' : '暫停'}
+        >
+          <span className="material-symbols-outlined text-lg">
+            {paused ? 'play_arrow' : 'pause'}
+          </span>
+        </button>
+        <span className="text-xs font-mono text-slate-600 tabular-nums shrink-0 w-[68px] text-right">
+          {formatClock(currentMs)}
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={max}
+          step={100}
+          value={Math.min(currentMs, max)}
+          onChange={e => props.onSeek(Number(e.target.value))}
+          className="flex-1 accent-zinc-900 cursor-pointer"
+          aria-label="音訊進度"
+        />
+        <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0 w-[68px]">
+          {formatClock(durationMs)}
+        </span>
+        <button
+          onClick={props.onStop}
+          className="p-1.5 text-slate-400 hover:text-red-500 transition-colors cursor-pointer shrink-0"
+          title="停止播放"
+        >
+          <span className="material-symbols-outlined text-lg">stop</span>
+        </button>
+      </div>
     </div>
   )
 }
@@ -581,6 +950,9 @@ function TimingBadge({ timing }: { timing: FileTranscriptionRecord['timing'] }) 
       <div className="absolute left-0 top-full mt-2 z-50 hidden group-hover/timing:block">
         <div className="bg-slate-800 text-white text-xs rounded-lg px-4 py-3 shadow-lg whitespace-nowrap space-y-1.5 min-w-[180px]">
           <TimingRow label="抽取音軌" value={formatMs(timing.decodeMs)} />
+          {timing.enhanceMs !== null && (
+            <TimingRow label="音訊增強" value={formatMs(timing.enhanceMs)} />
+          )}
           <TimingRow label="語音辨識" value={formatMs(timing.asrMs)} />
           {timing.llmMs !== null && (
             <TimingRow label="LLM 修正" value={formatMs(timing.llmMs)} />
@@ -620,6 +992,7 @@ function translateStage(stage: FileTranscribeProgress['stage'] | undefined): str
   switch (stage) {
     case 'preparing': return '準備中'
     case 'decoding': return '抽取音軌'
+    case 'enhancing': return '音訊增強'
     case 'transcribing': return '語音辨識'
     case 'correcting': return 'LLM 修正'
     case 'finalizing': return '儲存中'

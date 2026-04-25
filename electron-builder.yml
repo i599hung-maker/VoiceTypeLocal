@@ -38,3 +38,11 @@ extraResources:
     to: sox/
     filter:
       - "**/*"
+  - from: vendor/deepfilternet-darwin-arm64/
+    to: deepfilter/
+    filter:
+      - "**/*"
+  - from: vendor/whisper-darwin-arm64/
+    to: whisper-bin/
+    filter:
+      - "**/*"

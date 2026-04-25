@@ -109,6 +109,8 @@ export interface FileTranscribeOptions {
   outputFormat: FileTranscribeOutputFormat
   useLLMCorrection: boolean
   keepAudio: boolean
+  /** When true, run DeepFilterNet denoise + ffmpeg loudnorm before ASR. */
+  enhanceAudio: boolean
 }
 
 export interface FileTranscriptionRecord {
@@ -127,6 +129,7 @@ export interface FileTranscriptionRecord {
   createdAt: string // ISO 8601
   timing: {
     decodeMs: number
+    enhanceMs: number | null
     asrMs: number
     llmMs: number | null
     totalMs: number
@@ -136,6 +139,7 @@ export interface FileTranscriptionRecord {
 export type FileTranscribeStage =
   | 'preparing'
   | 'decoding'
+  | 'enhancing'
   | 'transcribing'
   | 'correcting'
   | 'finalizing'
@@ -174,6 +178,26 @@ export interface FileTranscribePickResult {
   path: string
   fileName: string
   sizeBytes: number
+}
+
+// --- Multi-file queue types ---
+
+export type QueuedFileStatus = 'pending' | 'active' | 'done' | 'error' | 'cancelled'
+
+export interface QueuedFileItem {
+  queueId: string    // UUID for queue management
+  path: string
+  fileName: string
+  sizeBytes: number
+  status: QueuedFileStatus
+  jobId?: string     // populated once the job starts
+  error?: string
+  addedAt: string    // ISO 8601
+}
+
+export interface FileTranscribeQueueStatus {
+  items: QueuedFileItem[]
+  isProcessing: boolean
 }
 
 export interface WhisperModelStatusItem {
@@ -299,16 +323,25 @@ export const IPC = {
 
   // File transcription (upload audio/video)
   FILE_TRANSCRIBE_PICK: 'file-transcribe:pick',
+  FILE_TRANSCRIBE_PICK_MULTI: 'file-transcribe:pick-multi',
   FILE_TRANSCRIBE_START: 'file-transcribe:start',
   FILE_TRANSCRIBE_CANCEL: 'file-transcribe:cancel',
   FILE_TRANSCRIBE_ACTIVE: 'file-transcribe:active',
   FILE_TRANSCRIBE_PROGRESS: 'file-transcribe:progress',
   FILE_TRANSCRIBE_APPLY_LLM: 'file-transcribe:apply-llm',
+  FILE_TRANSCRIBE_GET_AUDIO: 'file-transcribe:get-audio',
   FILE_TRANSCRIBE_LIST: 'file-transcribe:list',
   FILE_TRANSCRIBE_GET: 'file-transcribe:get',
   FILE_TRANSCRIBE_DELETE: 'file-transcribe:delete',
   FILE_TRANSCRIBE_CLEAR: 'file-transcribe:clear',
   FILE_TRANSCRIBE_EXPORT: 'file-transcribe:export',
+  // Multi-file queue
+  FILE_TRANSCRIBE_ENQUEUE_MULTI: 'file-transcribe:enqueue-multi',
+  FILE_TRANSCRIBE_QUEUE_STATUS: 'file-transcribe:queue-status',
+  FILE_TRANSCRIBE_QUEUE_REMOVE: 'file-transcribe:queue-remove',
+  FILE_TRANSCRIBE_QUEUE_CLEAR: 'file-transcribe:queue-clear',
+  FILE_TRANSCRIBE_QUEUE_REORDER: 'file-transcribe:queue-reorder',
+  FILE_TRANSCRIBE_QUEUE_CHANGED: 'file-transcribe:queue-changed',
 
   // App
   GET_APP_INFO: 'app:info',

@@ -284,6 +284,11 @@ export class WhisperManager {
     //        video-editor subtitles (each subtitle ~1 line).
     // -sow : split on word boundaries rather than token boundaries so CJK /
     //        Latin punctuation-aware splits look natural.
+    // NOTE: whisper.cpp's --vad has a timestamp-remap bug (v1.8.4): segments
+    //       after the first VAD region get reported in compressed time,
+    //       causing large drifts. We drop --vad here and instead filter
+    //       known YouTube-subtitle hallucinations in post-processing
+    //       (see hallucination-filter.ts).
     const args = [
       '-m', modelPath,
       '-f', wavPath,
@@ -299,6 +304,11 @@ export class WhisperManager {
     return args
   }
 
+  /**
+   * Try the modern (vendored) whisper-cli first; if it isn't available
+   * (e.g. unsupported platform) or fails, fall back to the legacy `main`
+   * binary bundled with whisper-node.
+   */
   private async runMainCliWithFallback(
     modelPath: string,
     wavPath: string,
@@ -306,6 +316,23 @@ export class WhisperManager {
     requestedComputeType: WhisperComputeType,
     signal?: AbortSignal
   ): Promise<void> {
+    const modernBinary = this.resolveModernWhisperCliBinary()
+
+    if (modernBinary) {
+      try {
+        await this.runMainCli(
+          modernBinary,
+          this.buildMainCliArgs(modelPath, wavPath, outStem, requestedComputeType),
+          signal
+        )
+        return
+      } catch (error) {
+        if (signal?.aborted) throw error
+        console.warn('VoiceTypeLocal: modern whisper-cli failed, falling back to legacy:', error)
+        // fall through to legacy path
+      }
+    }
+
     const primaryBinary = this.resolveWhisperMainBinary(requestedComputeType)
 
     try {
@@ -330,6 +357,26 @@ export class WhisperManager {
         signal
       )
     }
+  }
+
+  private resolveModernWhisperCliBinary(): string | null {
+    const ext = process.platform === 'win32' ? '.exe' : ''
+    const dirName =
+      process.platform === 'darwin' ? 'whisper-darwin-arm64'
+      : process.platform === 'win32' ? 'whisper-win32'
+      : 'whisper-linux-x64'
+    const ctx = this.getBinaryPathContext()
+    const candidates = [
+      ...getBinaryPathCandidates(`whisper-bin/whisper-cli${ext}`, ctx),
+      ...getBinaryPathCandidates(`vendor/${dirName}/whisper-cli${ext}`, ctx)
+    ]
+    return candidates.find(p => existsSync(p)) ?? null
+  }
+
+  private resolveVadModelPath(): string | null {
+    const ctx = this.getBinaryPathContext()
+    const candidates = getBinaryPathCandidates('models/vad/ggml-silero-v5.1.2.bin', ctx)
+    return candidates.find(p => existsSync(p)) ?? null
   }
 
   private runMainCli(binaryPath: string, args: string[], signal?: AbortSignal): Promise<void> {

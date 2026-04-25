@@ -5,8 +5,10 @@ import type {
   FileTranscribeOptions,
   FileTranscribePickResult,
   FileTranscribeProgress,
+  FileTranscribeQueueStatus,
   FileTranscribeStartResult,
   FileTranscriptionRecord,
+  QueuedFileItem,
   ComputeDiagnostics,
   WhisperModelName,
   WhisperModelProgress,
@@ -65,6 +67,8 @@ const api = {
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_ACTIVE),
   applyLLMCorrection: (recordId: string): Promise<FileTranscribeStartResult> =>
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_APPLY_LLM, recordId),
+  getFileTranscriptionAudio: (audioFileName: string): Promise<ArrayBuffer> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_GET_AUDIO, audioFileName),
   listFileTranscriptions: (): Promise<FileTranscriptionRecord[]> =>
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_LIST),
   getFileTranscription: (id: string): Promise<FileTranscriptionRecord | null> =>
@@ -82,6 +86,28 @@ const api = {
     const listener = (_event: unknown, progress: FileTranscribeProgress) => callback(progress)
     ipcRenderer.on(IPC.FILE_TRANSCRIBE_PROGRESS, listener)
     return () => ipcRenderer.removeListener(IPC.FILE_TRANSCRIBE_PROGRESS, listener)
+  },
+
+  // Multi-file queue
+  pickMultipleFiles: (): Promise<FileTranscribePickResult[]> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_PICK_MULTI),
+  enqueueMultiFileTranscription: (
+    files: Array<{ path: string; fileName: string; sizeBytes: number }>,
+    options: FileTranscribeOptions
+  ): Promise<{ items: QueuedFileItem[] }> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_ENQUEUE_MULTI, files, options),
+  getFileTranscribeQueueStatus: (): Promise<FileTranscribeQueueStatus> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_STATUS),
+  removeFromFileTranscribeQueue: (queueId: string): Promise<{ removed: boolean }> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_REMOVE, queueId),
+  clearFileTranscribeQueue: (): Promise<FileTranscribeQueueStatus> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_CLEAR),
+  reorderFileTranscribeQueue: (queueIds: string[]): Promise<FileTranscribeQueueStatus> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_REORDER, queueIds),
+  onFileTranscribeQueueChanged: (callback: (status: FileTranscribeQueueStatus) => void) => {
+    const listener = (_event: unknown, status: FileTranscribeQueueStatus) => callback(status)
+    ipcRenderer.on(IPC.FILE_TRANSCRIBE_QUEUE_CHANGED, listener)
+    return () => ipcRenderer.removeListener(IPC.FILE_TRANSCRIBE_QUEUE_CHANGED, listener)
   },
 
   // App

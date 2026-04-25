@@ -8,7 +8,9 @@ import type {
   AppSettingsData,
   FileTranscribeOptions,
   FileTranscribePickResult,
+  FileTranscribeQueueStatus,
   FileTranscriptionRecord,
+  QueuedFileItem,
   WhisperModelName,
   WhisperModelProgress,
   WhisperModelStatus,
@@ -326,7 +328,7 @@ export function registerIpcHandlers(
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined as unknown as BrowserWindow, {
       title: '選擇音訊或影片檔',
-      properties: ['openFile'],
+      properties: ['openFile', 'multiSelections'],
       filters: [
         {
           name: '音訊/影片',
@@ -346,6 +348,30 @@ export function registerIpcHandlers(
       fileName: basename(filePath),
       sizeBytes
     }
+  })
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_PICK_MULTI, async (): Promise<FileTranscribePickResult[]> => {
+    const win = getMainWindow()
+    const result = await dialog.showOpenDialog(win ?? undefined as unknown as BrowserWindow, {
+      title: '選擇一個或多個音訊/影片檔',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: '音訊/影片',
+          extensions: [
+            'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma',
+            'mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', '3gp'
+          ]
+        },
+        { name: '所有檔案', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || result.filePaths.length === 0) return []
+    return result.filePaths.map(fp => ({
+      path: fp,
+      fileName: basename(fp),
+      sizeBytes: statSync(fp).size
+    }))
   })
 
   ipcMain.handle(
@@ -368,6 +394,11 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC.FILE_TRANSCRIBE_APPLY_LLM, (_event, recordId: string) => {
     const jobId = fileTranscriptionManager.startLLMCorrection(recordId)
     return { jobId }
+  })
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_GET_AUDIO, async (_event, audioFileName: string) => {
+    const data = await store.readFileTranscriptionAudio(audioFileName)
+    return data.buffer
   })
 
   ipcMain.handle(IPC.FILE_TRANSCRIBE_LIST, () => store.getFileTranscriptions())
@@ -399,6 +430,44 @@ export function registerIpcHandlers(
       const content = renderExportContent(record, format)
       await writeFile(result.filePath, content, 'utf8')
       return { path: result.filePath }
+    }
+  )
+
+  // --- Multi-file queue ---
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_ENQUEUE_MULTI,
+    (
+      _event,
+      files: Array<{ path: string; fileName: string; sizeBytes: number }>,
+      transcribeOptions: FileTranscribeOptions
+    ): { items: QueuedFileItem[] } => {
+      const items = fileTranscriptionManager.enqueueMulti(files, transcribeOptions)
+      return { items }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_QUEUE_STATUS,
+    (): FileTranscribeQueueStatus => fileTranscriptionManager.getQueueStatus()
+  )
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_QUEUE_REMOVE,
+    (_event, queueId: string): { removed: boolean } => ({
+      removed: fileTranscriptionManager.removeFromQueue(queueId)
+    })
+  )
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_QUEUE_CLEAR, () => {
+    fileTranscriptionManager.clearQueue()
+    return fileTranscriptionManager.getQueueStatus()
+  })
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_QUEUE_REORDER,
+    (_event, queueIds: string[]) => {
+      fileTranscriptionManager.reorderQueue(queueIds)
+      return fileTranscriptionManager.getQueueStatus()
     }
   )
 

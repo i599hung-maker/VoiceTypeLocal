@@ -3,6 +3,7 @@ import type {
   AppSettingsData,
   DictionaryEntry,
   FileTranscribeProgress,
+  FileTranscribeQueueStatus,
   FileTranscriptionRecord,
   TranscriptionRecord
 } from '../../shared/types'
@@ -103,6 +104,37 @@ export function useFileTranscribeProgress() {
   const reset = useCallback(() => setProgress(null), [])
 
   return { progress, reset }
+}
+
+export function useFileTranscribeQueue() {
+  const [queueStatus, setQueueStatus] = useState<FileTranscribeQueueStatus>({
+    items: [],
+    isProcessing: false
+  })
+
+  useEffect(() => {
+    // Fetch initial state
+    void window.api.getFileTranscribeQueueStatus().then(setQueueStatus)
+    // Subscribe to changes
+    const off = window.api.onFileTranscribeQueueChanged(setQueueStatus)
+    return () => { off() }
+  }, [])
+
+  const removeItem = useCallback(async (queueId: string) => {
+    await window.api.removeFromFileTranscribeQueue(queueId)
+  }, [])
+
+  const clearQueue = useCallback(async () => {
+    const status = await window.api.clearFileTranscribeQueue()
+    setQueueStatus(status)
+  }, [])
+
+  const reorder = useCallback(async (queueIds: string[]) => {
+    const status = await window.api.reorderFileTranscribeQueue(queueIds)
+    setQueueStatus(status)
+  }, [])
+
+  return { queueStatus, removeItem, clearQueue, reorder }
 }
 
 export function useRecordingStatus() {

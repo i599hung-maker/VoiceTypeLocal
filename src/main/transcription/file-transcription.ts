@@ -9,6 +9,9 @@ import type {
   FileTranscribeProgress,
   FileTranscribeStage,
   FileTranscriptionRecord,
+  FileTranscribeQueueStatus,
+  QueuedFileItem,
+  QueuedFileStatus,
   TranscriptSegment,
   TranscriptParagraph
 } from '../../shared/types'
@@ -17,7 +20,9 @@ import type { StoreManager } from '../store'
 import type { WhisperManager } from './whisper'
 import { correctTranscriptionLocal } from '../llm/local-llm'
 import { decodeMediaToWav, readWavInfo, readWavSliceAsWav } from './media-decode'
+import { enhanceAudio } from './audio-enhancement'
 import { groupIntoParagraphs } from './segment-paragrapher'
+import { filterHallucinatedSegments } from './hallucination-filter'
 
 /** ~5-minute chunks balance whisper memory use and progress granularity. */
 const CHUNK_SECONDS = 5 * 60
@@ -54,6 +59,8 @@ interface ActiveJob {
 
 export class FileTranscriptionManager {
   private activeJob: ActiveJob | null = null
+  private queue: QueuedFileItem[] = []
+  private queueOptions: FileTranscribeOptions | null = null
 
   constructor(
     private readonly store: StoreManager,
@@ -80,6 +87,113 @@ export class FileTranscriptionManager {
     if (jobId && active.id !== jobId) return false
     active.abort.abort()
     return true
+  }
+
+  // --- Multi-file queue management ---
+
+  /**
+   * Enqueue multiple files for sequential transcription.
+   * If nothing is currently processing, the first item starts immediately.
+   */
+  enqueueMulti(
+    files: Array<{ path: string; fileName: string; sizeBytes: number }>,
+    options: FileTranscribeOptions
+  ): QueuedFileItem[] {
+    this.queueOptions = options
+    const newItems: QueuedFileItem[] = files.map(f => ({
+      queueId: randomUUID(),
+      path: f.path,
+      fileName: f.fileName,
+      sizeBytes: f.sizeBytes,
+      status: 'pending' as QueuedFileStatus,
+      addedAt: new Date().toISOString()
+    }))
+    this.queue.push(...newItems)
+    this.emitQueueChanged()
+
+    // If not currently processing, kick off the first pending item.
+    if (!this.activeJob) {
+      this.processNextInQueue()
+    }
+
+    return newItems
+  }
+
+  removeFromQueue(queueId: string): boolean {
+    const idx = this.queue.findIndex(q => q.queueId === queueId)
+    if (idx === -1) return false
+    const item = this.queue[idx]
+    // If actively processing, cancel it.
+    if (item.status === 'active' && item.jobId) {
+      this.cancel(item.jobId)
+    }
+    if (item.status === 'pending') {
+      this.queue.splice(idx, 1)
+      this.emitQueueChanged()
+    }
+    return true
+  }
+
+  clearQueue(): void {
+    // Cancel active job if any
+    if (this.activeJob) {
+      this.activeJob.abort.abort()
+    }
+    // Keep only done/error items for reference, remove pending
+    this.queue = this.queue.filter(q => q.status === 'done' || q.status === 'error')
+    this.emitQueueChanged()
+  }
+
+  reorderQueue(queueIds: string[]): void {
+    // Reorder pending items according to the given order.
+    // Active/done/error items keep their position.
+    const pendingMap = new Map<string, QueuedFileItem>()
+    for (const item of this.queue) {
+      if (item.status === 'pending') pendingMap.set(item.queueId, item)
+    }
+
+    const reordered: QueuedFileItem[] = []
+    // First: non-pending items in original order
+    for (const item of this.queue) {
+      if (item.status !== 'pending') reordered.push(item)
+    }
+    // Then: pending items in the new order
+    for (const id of queueIds) {
+      const item = pendingMap.get(id)
+      if (item) reordered.push(item)
+    }
+    // Any pending items not in queueIds go to the end
+    for (const item of this.queue) {
+      if (item.status === 'pending' && !queueIds.includes(item.queueId)) {
+        reordered.push(item)
+      }
+    }
+
+    this.queue = reordered
+    this.emitQueueChanged()
+  }
+
+  getQueueStatus(): FileTranscribeQueueStatus {
+    return {
+      items: [...this.queue],
+      isProcessing: this.activeJob !== null
+    }
+  }
+
+  private emitQueueChanged(): void {
+    const win = this.getMainWindow()
+    win?.webContents.send(IPC.FILE_TRANSCRIBE_QUEUE_CHANGED, this.getQueueStatus())
+  }
+
+  private processNextInQueue(): void {
+    if (this.activeJob) return
+    const next = this.queue.find(q => q.status === 'pending')
+    if (!next || !this.queueOptions) return
+
+    next.status = 'active'
+    const jobId = this.start(next.path, this.queueOptions)
+    next.jobId = jobId
+    this.emitQueueChanged()
   }
 
   /**
@@ -224,15 +338,48 @@ export class FileTranscriptionManager {
       if (this.activeJob?.id === jobId) {
         this.activeJob = null
       }
+      // Update queue item status and start next
+      this.onJobFinished(jobId)
     })
 
     return jobId
   }
 
+  private onJobFinished(jobId: string): void {
+    const item = this.queue.find(q => q.jobId === jobId)
+    if (item && item.status === 'active') {
+      // Status is set based on the last progress event
+      const lastProg = this.findLastProgressForJob(jobId)
+      if (lastProg?.stage === 'done') {
+        item.status = 'done'
+      } else if (lastProg?.stage === 'cancelled') {
+        item.status = 'cancelled'
+      } else if (lastProg?.stage === 'error') {
+        item.status = 'error'
+        item.error = lastProg.error
+      } else {
+        item.status = 'done' // fallback
+      }
+    }
+    this.emitQueueChanged()
+
+    // Auto-start next pending item
+    this.processNextInQueue()
+  }
+
+  private findLastProgressForJob(jobId: string): FileTranscribeProgress | null {
+    // Check if any recently stored progress matches
+    if (this.lastEmittedProgress?.jobId === jobId) return this.lastEmittedProgress
+    return null
+  }
+
+  private lastEmittedProgress: FileTranscribeProgress | null = null
+
   private emit(payload: FileTranscribeProgress): void {
     if (this.activeJob?.id === payload.jobId) {
       this.activeJob.lastProgress = payload
     }
+    this.lastEmittedProgress = payload
     const win = this.getMainWindow()
     win?.webContents.send(IPC.FILE_TRANSCRIBE_PROGRESS, payload)
   }
@@ -320,11 +467,47 @@ export class FileTranscriptionManager {
     }
     const decodeMs = Date.now() - decodeStart
 
+    // 1.5) Optional audio enhancement: DeepFilterNet denoise + loudnorm.
+    //      Failures here are soft — log and fall back to the original WAV
+    //      so a busted enhancement step never breaks transcription.
+    let activeWavPath = decodedWavPath
+    let enhanceMs: number | null = null
+    if (options.enhanceAudio) {
+      const enhanceStart = Date.now()
+      const enhancedPath = join(tempDir, 'audio-enhanced.wav')
+      try {
+        emitStage('enhancing', { progress: 0.08, message: '音訊增強中...' })
+        await enhanceAudio({
+          inputWavPath: decodedWavPath,
+          outputWavPath: enhancedPath,
+          signal,
+          onProgress: (stage, p) => {
+            const base = stage === 'denoise' ? 0.08 : 0.10
+            emitStage('enhancing', {
+              progress: base + p * 0.01,
+              message: stage === 'denoise' ? '降噪中...' : '音量正規化中...'
+            })
+          }
+        })
+        activeWavPath = enhancedPath
+        enhanceMs = Date.now() - enhanceStart
+        fileTranscribeLog('enhance.done', { jobId, enhanceMs })
+      } catch (error) {
+        if (signal.aborted) {
+          emitStage('cancelled', { progress: 0, message: '已取消' })
+          this.cleanupTemp(tempDir)
+          return
+        }
+        fileTranscribeLog('enhance.fallback', error instanceof Error ? error : new Error(String(error)))
+        // soft fallback: continue with original decoded WAV
+      }
+    }
+
     // 2) Chunk & transcribe.
     let segments: TranscriptSegment[] = []
     let asrMs = 0
     try {
-      const wavInfo = readWavInfo(decodedWavPath)
+      const wavInfo = readWavInfo(activeWavPath)
       const chunks = planChunks(durationSeconds, CHUNK_SECONDS, CHUNK_OVERLAP_SECONDS)
       const asrStart = Date.now()
       fileTranscribeLog('job.start', {
@@ -343,7 +526,7 @@ export class FileTranscriptionManager {
         if (signal.aborted) throw new DOMException('cancelled', 'AbortError')
 
         const chunk = chunks[i]
-        const chunkWav = readWavSliceAsWav(decodedWavPath, wavInfo, chunk.startSec, chunk.endSec)
+        const chunkWav = readWavSliceAsWav(activeWavPath, wavInfo, chunk.startSec, chunk.endSec)
         fileTranscribeLog('chunk.start', {
           jobId,
           chunk: i + 1,
@@ -433,10 +616,23 @@ export class FileTranscriptionManager {
       return
     }
 
-    // 3) Paragraph grouping (pure transform).
+    // 3) Filter hallucinated segments (YouTube-subtitle residue, repeated-token
+    //    loops, etc.) that whisper produces during silence/music.
+    const preFilterCount = segments.length
+    segments = filterHallucinatedSegments(segments)
+    if (segments.length < preFilterCount) {
+      fileTranscribeLog('hallucination-filter', {
+        jobId,
+        before: preFilterCount,
+        after: segments.length,
+        removed: preFilterCount - segments.length
+      })
+    }
+
+    // 4) Paragraph grouping (pure transform).
     let paragraphs: TranscriptParagraph[] = groupIntoParagraphs(segments)
 
-    // 4) Optional LLM correction — per paragraph, to keep prompt size small.
+    // 5) Optional LLM correction — per paragraph, to keep prompt size small.
     let llmMs: number | null = null
     let llmModel: string | null = null
     if (options.useLLMCorrection && paragraphs.length > 0) {
@@ -472,14 +668,14 @@ export class FileTranscriptionManager {
       llmMs = Date.now() - llmStart
     }
 
-    // 5) Finalize & persist.
+    // 6) Finalize & persist.
     emitStage('finalizing', { progress: 0.98, message: '儲存中...' })
     const rawText = paragraphs.map(p => p.text).join('\n\n').trim()
 
     let audioFileName: string | null = null
     if (options.keepAudio) {
       try {
-        audioFileName = await this.store.saveFileTranscriptionAudio(jobId, decodedWavPath)
+        audioFileName = await this.store.saveFileTranscriptionAudio(jobId, activeWavPath)
       } catch (error) {
         console.warn('VoiceTypeLocal: failed to keep decoded audio:', error)
       }
@@ -501,6 +697,7 @@ export class FileTranscriptionManager {
       createdAt: new Date().toISOString(),
       timing: {
         decodeMs,
+        enhanceMs,
         asrMs,
         llmMs,
         totalMs: Date.now() - startedAt
@@ -522,8 +719,10 @@ export class FileTranscriptionManager {
 
   private cleanupTemp(tempDir: string): void {
     try {
-      const wav = join(tempDir, 'audio.wav')
-      if (existsSync(wav)) unlinkSync(wav)
+      for (const name of ['audio.wav', 'audio-enhanced.wav']) {
+        const path = join(tempDir, name)
+        if (existsSync(path)) unlinkSync(path)
+      }
       // Leave the directory; OS cleans temp at reboot. Best-effort rmdir:
       try {
         // eslint-disable-next-line @typescript-eslint/no-var-requires

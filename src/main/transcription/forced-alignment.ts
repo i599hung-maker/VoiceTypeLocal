@@ -8,6 +8,16 @@ const NEG_INF = -1e30  // Float32 won't survive -Infinity in arithmetic
 /**
  * Build the Viterbi trellis for CTC forced alignment.
  *
+ * Single-state-per-character formulation: at each (frame, char) cell we
+ * track the best log-probability of a path that has emitted chars 0..s
+ * by frame t. Two transitions are allowed:
+ *   - stay:    extend along blank or repeat the current char
+ *   - advance: emit the current char for the first time (from char s-1)
+ *
+ * Note: `Math.max(em[blank], em[char])` for the stay transition is correct
+ * because we add the per-frame log-probability to the accumulated log-score
+ * (log-space Viterbi: max in log-space corresponds to max-product).
+ *
  * @param emission  Flat [T*V] log-probability matrix (row-major: emission[t*V + v])
  * @param T         Number of audio frames
  * @param V         Vocabulary size
@@ -48,6 +58,19 @@ export function buildCtcTrellis(
 
 /**
  * Backtrack the trellis to recover the optimal alignment path.
+ *
+ * For each (frame t, char s), reconstructs which transition produced the
+ * cell's score (stay vs advance) and walks back from (T-1, N-1) to find
+ * the frame at which each char first emerged.
+ *
+ * @param trellis    Pre-computed CTC trellis from buildCtcTrellis
+ * @param emission   Log-prob matrix [T*V] — REQUIRED to recompute transition
+ *                   scores during backtracking. Do not remove even though it
+ *                   may look unused on a quick read.
+ * @param T          Number of audio frames
+ * @param V          Vocabulary size
+ * @param tokens     Token IDs of the target text, length N
+ * @param blankId    The CTC blank token ID
  * @returns For each token (length N), the frame index of its first emission.
  */
 export function backtrackCtcTrellis(

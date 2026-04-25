@@ -43,4 +43,9 @@ describe('CTC Viterbi edge cases', () => {
     const path = backtrackCtcTrellis(trellis, emission, 2, V, [1], 0)
     expect(path).toEqual([0])
   })
+
+  it('backtracking with empty inputs returns empty path', () => {
+    const path = backtrackCtcTrellis(new Float32Array(0), new Float32Array(0), 0, 0, [], 0)
+    expect(path).toEqual([])
+  })
 })

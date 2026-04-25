@@ -103,3 +103,29 @@ export function backtrackCtcTrellis(
   if (s === 0) firstEmission[0] = 0  // first token always emits at frame 0 in this formulation
   return firstEmission
 }
+
+/**
+ * Convert a 16-bit PCM mono WAV buffer to float32 samples in [-1, 1].
+ * Skips the WAV header by scanning for the "data" chunk and reads only the
+ * data section. Robust to extra (e.g. LIST/INFO) chunks before the data.
+ */
+export function wavBufferToFloat32(wav: Buffer): Float32Array {
+  let dataOffset = -1
+  let dataSize = 0
+  for (let i = 12; i < wav.length - 8; i++) {
+    if (wav.toString('ascii', i, i + 4) === 'data') {
+      dataSize = wav.readUInt32LE(i + 4)
+      dataOffset = i + 8
+      break
+    }
+  }
+  if (dataOffset < 0) throw new Error('WAV: no "data" chunk found')
+
+  const sampleCount = dataSize / 2
+  const out = new Float32Array(sampleCount)
+  for (let i = 0; i < sampleCount; i++) {
+    const v = wav.readInt16LE(dataOffset + i * 2)
+    out[i] = v < 0 ? v / 32768 : v / 32767
+  }
+  return out
+}

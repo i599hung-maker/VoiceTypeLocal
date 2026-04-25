@@ -1,7 +1,14 @@
 /**
- * Pure functions for CTC forced alignment.
- * No Electron / fs / ONNX dependencies → unit-testable in isolation.
+ * Forced alignment for Whisper transcripts using wav2vec2-CTC posteriors.
+ *
+ * Layout:
+ *   - Pure helpers (CTC Viterbi, WAV prep) — unit-testable in isolation.
+ *   - Impure helpers (ONNX session loader, top-level forcedAlign) — depend
+ *     on onnxruntime-node and fs; covered by E2E tests with a real model.
  */
+
+import * as ort from 'onnxruntime-node'
+import { readFileSync } from 'fs'
 
 const NEG_INF = -1e30  // Float32 won't survive -Infinity in arithmetic
 
@@ -128,4 +135,51 @@ export function wavBufferToFloat32(wav: Buffer): Float32Array {
     out[i] = v < 0 ? v / 32768 : v / 32767
   }
   return out
+}
+
+/**
+ * One ONNX session + the vocab + a few derived constants. Created once via
+ * loadAlignmentSession and reused across many forcedAlign calls (per-chunk).
+ */
+export interface AlignmentSession {
+  ortSession: ort.InferenceSession
+  vocab: Map<string, number>      // char → token id
+  reverseVocab: string[]          // token id → char
+  blankTokenId: number
+  unkTokenId: number
+  sampleRate: 16000
+  hopMs: number                   // ms per CTC output frame; wav2vec2 stride is 320 samples @16k = 20ms
+}
+
+/**
+ * Load the wav2vec2 ONNX model and its vocab.json into an alignment session.
+ * `vocabPath` should point at a HF tokenizer vocab.json (char → id mapping).
+ */
+export async function loadAlignmentSession(
+  modelPath: string,
+  vocabPath: string
+): Promise<AlignmentSession> {
+  const ortSession = await ort.InferenceSession.create(modelPath, {
+    executionProviders: ['cpu'],
+    graphOptimizationLevel: 'all',
+  })
+
+  const rawVocab = JSON.parse(readFileSync(vocabPath, 'utf8')) as Record<string, number>
+  const vocab = new Map<string, number>(Object.entries(rawVocab))
+  const reverseVocab: string[] = []
+  for (const [k, v] of vocab) reverseVocab[v] = k
+
+  // wav2vec2 conventional: '<pad>' is blank; '<unk>' for unknown
+  const blankTokenId = vocab.get('<pad>') ?? vocab.get('[PAD]') ?? 0
+  const unkTokenId = vocab.get('<unk>') ?? vocab.get('[UNK]') ?? blankTokenId
+
+  return {
+    ortSession,
+    vocab,
+    reverseVocab,
+    blankTokenId,
+    unkTokenId,
+    sampleRate: 16000,
+    hopMs: 20,
+  }
 }

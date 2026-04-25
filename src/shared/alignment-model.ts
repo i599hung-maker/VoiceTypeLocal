@@ -1,19 +1,18 @@
 /**
  * Wav2vec2 INT8 ONNX model used for Chinese forced alignment.
  *
- * Update these constants when re-hosting the model. Both files are required.
+ * Both files are required: the model itself (.onnx) and the tokenizer
+ * vocab (.json). They are hosted on HuggingFace as a public dataset.
  *
- * NOTE: The URLs below are placeholders. Replace with the actual hosted INT8
- *       ONNX before end-to-end testing (Task 15 in the implementation plan).
- *       Until then, downloads will fail; the rest of the integration can still
- *       be exercised without a working model.
+ * Source model: jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn
+ * Quantization: INT8 dynamic (via onnxruntime quantize_dynamic)
  */
 export const ALIGNMENT_MODEL = {
   modelFileName: 'wav2vec2-zh-cn-int8.onnx',
   vocabFileName: 'wav2vec2-zh-cn-vocab.json',
-  modelUrl: 'https://huggingface.co/<ACCOUNT>/<REPO>/resolve/main/wav2vec2-zh-cn-int8.onnx?download=true',
-  vocabUrl: 'https://huggingface.co/<ACCOUNT>/<REPO>/resolve/main/vocab.json?download=true',
-  expectedModelBytes: 300_000_000,  // approximate, used only for progress UI
+  modelUrl: 'https://huggingface.co/jaredho/wav2vec2-zh-int8/resolve/main/wav2vec2-zh-int8.onnx',
+  vocabUrl: 'https://huggingface.co/jaredho/wav2vec2-zh-int8/resolve/main/vocab.json',
+  expectedModelBytes: 358_575_081,  // actual content-length, used for progress UI
   label: '精準時間戳對齊模型',
-  sizeMB: 300,
+  sizeMB: 342,
 } as const

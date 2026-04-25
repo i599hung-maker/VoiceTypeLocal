@@ -171,6 +171,15 @@ export default function FileTranscribe() {
 
   const start = useCallback(async () => {
     if (selectedFiles.length === 0) return
+
+    // Pre-flight: alignment model is required for file transcription.
+    // No silent fallback — user must download from Settings → 模型管理 → 檔案轉錄模型.
+    const alignmentStatus = await window.api.getAlignmentModelStatus()
+    if (alignmentStatus.state !== 'ready') {
+      toast('請先到「設定 → 模型管理 → 檔案轉錄模型」下載精準時間戳模型', 'error')
+      return
+    }
+
     resetProgress()
     try {
       const options: FileTranscribeOptions = {
@@ -758,6 +767,19 @@ function ResultView(props: {
           {record.whisperModel && (
             <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full uppercase tracking-wide">
               {record.whisperModel}
+            </span>
+          )}
+
+          {record.alignmentStatus === 'partial' && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+              <span className="material-symbols-outlined text-xs">warning</span>
+              部分時間戳精準對齊失敗
+            </span>
+          )}
+          {(record.alignmentStatus === 'fallback' || record.alignmentStatus === undefined) && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+              <span className="material-symbols-outlined text-xs">warning</span>
+              使用 Whisper 預估時間（未對齊）
             </span>
           )}
 

@@ -183,3 +183,81 @@ export async function loadAlignmentSession(
     hopMs: 20,
   }
 }
+
+/**
+ * Per-character alignment result from forcedAlign.
+ */
+export interface CharTimestamp {
+  char: string
+  startMs: number
+  endMs: number
+}
+
+/**
+ * Run wav2vec2 inference + CTC Viterbi alignment.
+ *
+ * Pipeline: wav → float32 → ONNX → log-softmax → tokenize text →
+ *           Viterbi trellis → backtrack → frame indices → ms timestamps.
+ *
+ * Returns one entry per character in `text` (in input order). Throws if
+ * alignment fails (text longer than available audio frames, ONNX errors).
+ */
+export async function forcedAlign(
+  wavBuffer: Buffer,
+  text: string,
+  session: AlignmentSession
+): Promise<CharTimestamp[]> {
+  if (text.length === 0) return []
+
+  // 1. Audio prep: int16 PCM → float32 in [-1, 1]
+  const samples = wavBufferToFloat32(wavBuffer)
+
+  // 2. ONNX inference. wav2vec2 ONNX exports take input shape [1, T_audio]
+  //    and output logits shape [1, T_frames, V_vocab].
+  const inputTensor = new ort.Tensor('float32', samples, [1, samples.length])
+  const inputName = session.ortSession.inputNames[0]
+  const result = await session.ortSession.run({ [inputName]: inputTensor })
+  const outputName = session.ortSession.outputNames[0]
+  const logits = result[outputName] as ort.Tensor
+  const [, T, V] = logits.dims as [number, number, number]
+  const logitsData = logits.data as Float32Array
+
+  // 3. Log-softmax along vocab axis (numerically stable: subtract max first)
+  const emission = new Float32Array(T * V)
+  for (let t = 0; t < T; t++) {
+    let maxLogit = -Infinity
+    for (let v = 0; v < V; v++) {
+      const x = logitsData[t * V + v]
+      if (x > maxLogit) maxLogit = x
+    }
+    let sumExp = 0
+    for (let v = 0; v < V; v++) sumExp += Math.exp(logitsData[t * V + v] - maxLogit)
+    const logZ = maxLogit + Math.log(sumExp)
+    for (let v = 0; v < V; v++) emission[t * V + v] = logitsData[t * V + v] - logZ
+  }
+
+  // 4. Tokenize text. Unknown chars → unk token (still consumes a frame
+  //    with whatever probability the model assigns to <unk>).
+  const chars = Array.from(text)  // handles surrogate pairs / CJK correctly
+  const tokens = chars.map(c => session.vocab.get(c) ?? session.unkTokenId)
+
+  // 5. Sanity check: text length cannot exceed available frames
+  if (chars.length > T) {
+    throw new Error(`alignment: text (${chars.length} chars) longer than audio frames (${T})`)
+  }
+
+  // 6. Viterbi forced alignment
+  const trellis = buildCtcTrellis(emission, T, V, tokens, session.blankTokenId)
+  const firstFrames = backtrackCtcTrellis(trellis, emission, T, V, tokens, session.blankTokenId)
+
+  // 7. Convert frames → ms; each char's endMs is next char's startMs (or end of audio)
+  const out: CharTimestamp[] = []
+  for (let i = 0; i < chars.length; i++) {
+    const startMs = Math.round(firstFrames[i] * session.hopMs)
+    const endMs = i + 1 < chars.length
+      ? Math.round(firstFrames[i + 1] * session.hopMs)
+      : Math.round(T * session.hopMs)
+    out.push({ char: chars[i], startMs, endMs: Math.max(startMs, endMs) })
+  }
+  return out
+}

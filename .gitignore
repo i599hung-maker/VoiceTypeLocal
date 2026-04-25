@@ -20,3 +20,6 @@ models/*
 
 # Local build artifacts
 Voicetypepro的resources/
+
+# npm tarballs (used as offline-install workaround for slow CDN; do not commit)
+*.tgz

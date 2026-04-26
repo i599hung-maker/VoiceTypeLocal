@@ -126,7 +126,6 @@ export interface EnhanceOptions {
 export interface FileTranscribeOptions {
   outputFormat: FileTranscribeOutputFormat
   useLLMCorrection: boolean
-  keepAudio: boolean
   enhance: EnhanceOptions
 }
 
@@ -142,7 +141,7 @@ export interface FileTranscriptionRecord {
   whisperModel: string
   llmCorrected: boolean
   llmModel: string | null
-  audioFileName: string | null // extracted 16kHz WAV, stored if keepAudio
+  audioFileName: string | null // extracted 16kHz WAV; null if save failed
   createdAt: string // ISO 8601
   timing: {
     decodeMs: number

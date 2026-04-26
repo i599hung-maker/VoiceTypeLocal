@@ -829,12 +829,10 @@ export class FileTranscriptionManager {
     }
 
     let audioFileName: string | null = null
-    if (options.keepAudio) {
-      try {
-        audioFileName = await this.store.saveFileTranscriptionAudio(jobId, activeWavPath)
-      } catch (error) {
-        console.warn('VoiceTypeLocal: failed to keep decoded audio:', error)
-      }
+    try {
+      audioFileName = await this.store.saveFileTranscriptionAudio(jobId, activeWavPath)
+    } catch (error) {
+      console.warn('VoiceTypeLocal: failed to keep decoded audio:', error)
     }
 
     const record: FileTranscriptionRecord = {

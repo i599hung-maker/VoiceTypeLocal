@@ -212,7 +212,7 @@ export class StoreManager {
 
   /**
    * Copy the (temporary) decoded WAV into permanent storage and return the
-   * stored filename. Called by the orchestrator when keepAudio is enabled.
+   * stored filename. Called by the orchestrator after every successful job.
    */
   async saveFileTranscriptionAudio(jobId: string, sourceWavPath: string): Promise<string> {
     const fileName = `${jobId}.wav`

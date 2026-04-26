@@ -23,7 +23,6 @@ export default function FileTranscribe() {
   const [enhanceStrength, setEnhanceStrength] = useState<EnhanceStrength>('strong')
   const [enhanceLoudnorm, setEnhanceLoudnorm] = useState(true)
   const [useLLMCorrection, setUseLLMCorrection] = useState(false)
-  const [keepAudio, setKeepAudio] = useState(false)
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
   const [resumedProgress, setResumedProgress] = useState<FileTranscribeProgress | null>(null)
   const [viewing, setViewing] = useState<FileTranscriptionRecord | null>(null)
@@ -188,7 +187,6 @@ export default function FileTranscribe() {
       const options: FileTranscribeOptions = {
         outputFormat: 'timestamped',
         useLLMCorrection,
-        keepAudio,
         enhance: {
           denoise: enhanceDenoise,
           denoiseStrength: enhanceStrength,
@@ -201,7 +199,7 @@ export default function FileTranscribe() {
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     }
-  }, [selectedFiles, useLLMCorrection, keepAudio, enhanceDenoise, enhanceStrength, enhanceLoudnorm, resetProgress, toast])
+  }, [selectedFiles, useLLMCorrection, enhanceDenoise, enhanceStrength, enhanceLoudnorm, resetProgress, toast])
 
   const cancel = useCallback(async () => {
     await clearQueue()
@@ -269,8 +267,6 @@ export default function FileTranscribe() {
         onEnhanceLoudnorm={setEnhanceLoudnorm}
         useLLMCorrection={useLLMCorrection}
         onUseLLMCorrection={setUseLLMCorrection}
-        keepAudio={keepAudio}
-        onKeepAudio={setKeepAudio}
         onPick={pickFile}
         onClear={() => setSelectedFiles([])}
         onRemoveFile={removeSelectedFile}
@@ -381,8 +377,6 @@ function IdlePanel(props: {
   onEnhanceLoudnorm: (v: boolean) => void
   useLLMCorrection: boolean
   onUseLLMCorrection: (v: boolean) => void
-  keepAudio: boolean
-  onKeepAudio: (v: boolean) => void
   onPick: () => void
   onClear: () => void
   onRemoveFile: (idx: number) => void
@@ -515,18 +509,6 @@ function IdlePanel(props: {
           </span>
         </label>
 
-        <label className="flex items-center gap-3 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={props.keepAudio}
-            onChange={e => props.onKeepAudio(e.target.checked)}
-            className="w-4 h-4"
-          />
-          <span className="text-sm font-medium text-slate-700">
-            保留擷取後的音訊檔
-            <span className="text-xs text-slate-500 ml-2">(約每小時 100MB)</span>
-          </span>
-        </label>
       </div>
 
       <button

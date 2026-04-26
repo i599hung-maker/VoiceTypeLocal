@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { spawn } from 'child_process'
-import { existsSync, mkdirSync, unlinkSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, unlinkSync } from 'fs'
 import { basename, join } from 'path'
 import { getBinaryPathCandidates } from '../runtime-paths'
 import { resolveFfmpegBinary, FILE_TRANSCRIBE_SAMPLE_RATE } from './media-decode'
@@ -13,12 +13,18 @@ export interface EnhanceAudioOptions {
   signal?: AbortSignal
   onProgress?: (stage: EnhanceStage, progress: number) => void
   /**
-   * Override DeepFilterNet's --atten-lim-db (0–100). Lower values preserve
-   * more of the original signal (useful for outdoor recordings). Omit to use
-   * upstream default 100. Always overridden by VTP_DENOISE_ATTEN_DB env var
-   * when set.
+   * DeepFilterNet --atten-lim-db control:
+   *   - number: pass as `-a <n>`. 25 = mild, 60 = medium, 100 = full denoise.
+   *   - undefined: omit the flag (upstream default behaviour).
+   *   - null: skip the DeepFilter denoise stage entirely.
+   * Always overridden by VTP_DENOISE_ATTEN_DB env var when set.
    */
-  attenDb?: number
+  attenDb?: number | null
+  /**
+   * When false, skip ffmpeg loudnorm (final output = denoised file, or
+   * inputWavPath if denoise was also skipped). Default true.
+   */
+  runLoudnorm?: boolean
 }
 
 export function resolveDeepFilterBinary(): string {
@@ -52,37 +58,59 @@ export function resolveDeepFilterBinary(): string {
 }
 
 /**
- * Run DeepFilterNet denoise + ffmpeg loudnorm on a 16kHz mono WAV.
- * Output is also 16kHz mono PCM16 WAV at `outputWavPath`.
+ * Run DeepFilterNet denoise and/or ffmpeg loudnorm on a 16kHz mono WAV.
+ * Either stage can be skipped independently; output is always written
+ * to `outputWavPath` regardless of which stages ran.
  */
 export async function enhanceAudio(opts: EnhanceAudioOptions): Promise<void> {
+  const runDenoise = opts.attenDb !== null
+  const runLoudnormStage = opts.runLoudnorm !== false  // default true
   const intermediateDir = join(app.getPath('temp'), `vtp-enhance-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
   mkdirSync(intermediateDir, { recursive: true })
   const denoisedPath = join(intermediateDir, basename(opts.inputWavPath))
 
   try {
-    opts.onProgress?.('denoise', 0)
-    await runDeepFilter({
-      binary: resolveDeepFilterBinary(),
-      inputWavPath: opts.inputWavPath,
-      outputDir: intermediateDir,
-      signal: opts.signal,
-      attenDb: opts.attenDb
-    })
-    if (!existsSync(denoisedPath)) {
-      throw new Error('DeepFilterNet 未產生預期的輸出檔。')
-    }
-    opts.onProgress?.('denoise', 1)
+    // Path of the audio after each stage. Starts as the caller's input;
+    // gets replaced with the denoised file if Step 1 runs.
+    let stagedPath = opts.inputWavPath
 
-    opts.onProgress?.('loudnorm', 0)
-    await runLoudnorm({
-      binary: resolveFfmpegBinary(),
-      inputWavPath: denoisedPath,
-      outputWavPath: opts.outputWavPath,
-      signal: opts.signal
-    })
-    opts.onProgress?.('loudnorm', 1)
+    if (runDenoise) {
+      opts.onProgress?.('denoise', 0)
+      await runDeepFilter({
+        binary: resolveDeepFilterBinary(),
+        inputWavPath: opts.inputWavPath,
+        outputDir: intermediateDir,
+        signal: opts.signal,
+        // null is filtered above; pass number | undefined here.
+        attenDb: opts.attenDb ?? undefined
+      })
+      if (!existsSync(denoisedPath)) {
+        throw new Error('DeepFilterNet 未產生預期的輸出檔。')
+      }
+      stagedPath = denoisedPath
+      opts.onProgress?.('denoise', 1)
+    }
+
+    if (runLoudnormStage) {
+      opts.onProgress?.('loudnorm', 0)
+      await runLoudnorm({
+        binary: resolveFfmpegBinary(),
+        inputWavPath: stagedPath,
+        outputWavPath: opts.outputWavPath,
+        signal: opts.signal
+      })
+      opts.onProgress?.('loudnorm', 1)
+    } else {
+      // Loudnorm skipped — final output is whatever stagedPath holds:
+      //   - denoised intermediate (if denoise ran), or
+      //   - the original input (if both stages skipped — defensive: caller
+      //     is expected not to invoke us in that case).
+      copyFileSync(stagedPath, opts.outputWavPath)
+    }
   } finally {
+    // denoisedPath only exists if denoise ran; existsSync guards the no-op case.
+    // It is always inside intermediateDir, never the caller's outputWavPath,
+    // so unlinking is safe regardless of which stages ran.
     try { if (existsSync(denoisedPath)) unlinkSync(denoisedPath) } catch { /* ignore */ }
     try {
       const { rmdirSync } = require('fs') as typeof import('fs')

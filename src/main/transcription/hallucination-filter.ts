@@ -92,3 +92,81 @@ export function filterHallucinatedSegments(
 ): TranscriptSegment[] {
   return segments.filter(seg => !isHallucination(seg.text))
 }
+
+/**
+ * Prefix shared by all run-collapser placeholder texts. Producer
+ * (collapseRepetitiveRuns) and consumer (LLM-correction guard in
+ * file-transcription.ts) both reference this constant so they cannot
+ * drift out of sync.
+ */
+export const REPETITIVE_RUN_PLACEHOLDER_PREFIX = '[Whisper 重複循環，跳過'
+
+interface CollapsedRun {
+  startMs: number
+  endMs: number
+  runText: string
+  segmentCount: number
+  placeholderText: string
+}
+
+/**
+ * Collapse consecutive runs of identical segment text into a single
+ * placeholder segment. Catches whisper decoder loops that survive
+ * Layer 2 (e.g. a loop confined to one chunk).
+ *
+ * Threshold is length-dependent so legitimate short repetitions
+ * ("對對對") are preserved:
+ *   - text.length >= 5: collapse runs of >= 3
+ *   - text.length <= 4: collapse runs of >= 5
+ *
+ * Comparison is on text.trim() with exact match (no fuzzy matching).
+ *
+ * Returns both the collapsed segment array and metadata about each
+ * collapsed run, so callers can log telemetry without re-scanning.
+ */
+export function collapseRepetitiveRuns(
+  segments: TranscriptSegment[]
+): { segments: TranscriptSegment[]; collapsedRuns: CollapsedRun[] } {
+  const output: TranscriptSegment[] = []
+  const collapsedRuns: CollapsedRun[] = []
+
+  let i = 0
+  while (i < segments.length) {
+    const runStart = i
+    const runText = segments[i].text.trim()
+    while (
+      i + 1 < segments.length &&
+      segments[i + 1].text.trim() === runText
+    ) {
+      i++
+    }
+    const runLen = i - runStart + 1
+    const threshold = runText.length >= 5 ? 3 : 5
+
+    if (runLen >= threshold) {
+      const first = segments[runStart]
+      const last = segments[i]
+      const durationS = Math.round((last.endMs - first.startMs) / 1000)
+      const placeholderText = `${REPETITIVE_RUN_PLACEHOLDER_PREFIX} ${durationS}s × ${runLen} 段]`
+      output.push({
+        startMs: first.startMs,
+        endMs: last.endMs,
+        text: placeholderText,
+      })
+      collapsedRuns.push({
+        startMs: first.startMs,
+        endMs: last.endMs,
+        runText,
+        segmentCount: runLen,
+        placeholderText,
+      })
+    } else {
+      for (let k = runStart; k <= i; k++) {
+        output.push(segments[k])
+      }
+    }
+    i++
+  }
+
+  return { segments: output, collapsedRuns }
+}

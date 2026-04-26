@@ -3,6 +3,10 @@ import {
   isHallucination,
   filterHallucinatedSegments
 } from '../../src/main/transcription/hallucination-filter'
+import {
+  collapseRepetitiveRuns,
+  REPETITIVE_RUN_PLACEHOLDER_PREFIX,
+} from '../../src/main/transcription/hallucination-filter'
 import type { TranscriptSegment } from '../../src/shared/types'
 
 const seg = (startMs: number, endMs: number, text: string): TranscriptSegment => ({ startMs, endMs, text })
@@ -170,5 +174,140 @@ describe('filterHallucinatedSegments', () => {
       seg(1000, 2000, '第一段'),
       seg(4000, 5000, '第二段'),
     ])
+  })
+})
+
+describe('collapseRepetitiveRuns', () => {
+  it('returns empty array for empty input', () => {
+    expect(collapseRepetitiveRuns([]).segments).toEqual([])
+    expect(collapseRepetitiveRuns([]).collapsedRuns).toEqual([])
+  })
+
+  it('passes single segment through unchanged', () => {
+    const input = [seg(0, 1000, '在這裡面上的設計')]
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toEqual(input)
+    expect(out.collapsedRuns).toEqual([])
+  })
+
+  it('collapses 30 consecutive identical long-text segments (the user real case)', () => {
+    const input = Array.from({ length: 30 }, (_, i) =>
+      seg(i * 1000, i * 1000 + 1000, '在這裡面上的設計')
+    )
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toHaveLength(1)
+    expect(out.segments[0].startMs).toBe(0)
+    expect(out.segments[0].endMs).toBe(30_000)
+    expect(out.segments[0].text.startsWith(REPETITIVE_RUN_PLACEHOLDER_PREFIX)).toBe(true)
+    expect(out.segments[0].text).toContain('30 段')
+    expect(out.segments[0].text).toContain('30s')
+    expect(out.collapsedRuns).toHaveLength(1)
+    expect(out.collapsedRuns[0].segmentCount).toBe(30)
+    expect(out.collapsedRuns[0].runText).toBe('在這裡面上的設計')
+  })
+
+  it('collapses long text (>=5 chars) at threshold of 3', () => {
+    const input = [
+      seg(0, 1000, '在這裡面上的設計'),
+      seg(1000, 2000, '在這裡面上的設計'),
+      seg(2000, 3000, '在這裡面上的設計'),
+    ]
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toHaveLength(1)
+    expect(out.collapsedRuns[0].segmentCount).toBe(3)
+  })
+
+  it('preserves long text repeated only 2 times (below threshold)', () => {
+    const input = [
+      seg(0, 1000, '在這裡面上的設計'),
+      seg(1000, 2000, '在這裡面上的設計'),
+    ]
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toEqual(input)
+    expect(out.collapsedRuns).toEqual([])
+  })
+
+  it('collapses short text (<=4 chars) at threshold of 5', () => {
+    const input = Array.from({ length: 5 }, (_, i) =>
+      seg(i * 1000, i * 1000 + 1000, '對對對')
+    )
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toHaveLength(1)
+    expect(out.collapsedRuns[0].segmentCount).toBe(5)
+  })
+
+  it('preserves short text repeated only 4 times (below threshold)', () => {
+    const input = Array.from({ length: 4 }, (_, i) =>
+      seg(i * 1000, i * 1000 + 1000, '對對對')
+    )
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toEqual(input)
+    expect(out.collapsedRuns).toEqual([])
+  })
+
+  it('collapses two separate runs split by a different segment', () => {
+    const input = [
+      seg(0, 1000, '在這裡面上的設計'),
+      seg(1000, 2000, '在這裡面上的設計'),
+      seg(2000, 3000, '在這裡面上的設計'),
+      seg(3000, 4000, '不一樣的句子'),
+      seg(4000, 5000, '在這裡面上的設計'),
+      seg(5000, 6000, '在這裡面上的設計'),
+      seg(6000, 7000, '在這裡面上的設計'),
+    ]
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toHaveLength(3)
+    expect(out.segments[0].text.startsWith(REPETITIVE_RUN_PLACEHOLDER_PREFIX)).toBe(true)
+    expect(out.segments[1].text).toBe('不一樣的句子')
+    expect(out.segments[2].text.startsWith(REPETITIVE_RUN_PLACEHOLDER_PREFIX)).toBe(true)
+    expect(out.collapsedRuns).toHaveLength(2)
+  })
+
+  it('placeholder timestamps span first.startMs to last.endMs of the run', () => {
+    const input = [
+      seg(5000, 6000, '在這裡面上的設計'),
+      seg(6000, 7000, '在這裡面上的設計'),
+      seg(7000, 8500, '在這裡面上的設計'),
+    ]
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments[0].startMs).toBe(5000)
+    expect(out.segments[0].endMs).toBe(8500)
+  })
+
+  it('treats trim-equal text as same (whitespace-insensitive)', () => {
+    const input = [
+      seg(0, 1000, '在這裡面上的設計'),
+      seg(1000, 2000, '  在這裡面上的設計  '),
+      seg(2000, 3000, '在這裡面上的設計\n'),
+    ]
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toHaveLength(1)
+    expect(out.collapsedRuns[0].segmentCount).toBe(3)
+  })
+
+  it('preserves real unique segments around a collapsed run', () => {
+    const input = [
+      seg(0, 1000, '今天天氣很好'),
+      seg(1000, 2000, '我們去散步吧'),
+      ...Array.from({ length: 10 }, (_, i) =>
+        seg(2000 + i * 1000, 2000 + i * 1000 + 1000, '在這裡面上的設計')
+      ),
+      seg(12000, 13000, '結束'),
+    ]
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toHaveLength(4)
+    expect(out.segments[0].text).toBe('今天天氣很好')
+    expect(out.segments[1].text).toBe('我們去散步吧')
+    expect(out.segments[2].text.startsWith(REPETITIVE_RUN_PLACEHOLDER_PREFIX)).toBe(true)
+    expect(out.segments[3].text).toBe('結束')
+  })
+
+  it('does not mutate the input array', () => {
+    const input = Array.from({ length: 5 }, (_, i) =>
+      seg(i * 1000, i * 1000 + 1000, '在這裡面上的設計')
+    )
+    const copy = [...input]
+    collapseRepetitiveRuns(input)
+    expect(input).toEqual(copy)
   })
 })

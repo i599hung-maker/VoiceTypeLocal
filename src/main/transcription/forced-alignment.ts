@@ -286,43 +286,56 @@ export async function forcedAlign(
   return forcedAlignSamples(samples, text, session)
 }
 
+export type AlignmentWindow =
+  | { kind: 'align'; startMs: number; endMs: number; segments: TranscriptSegment[] }
+  | { kind: 'skip'; segments: TranscriptSegment[] }
+
 /**
  * Group whisper segments into windows of at most `maxWindowMs` audio span.
  * Greedy: a window ends when adding the next segment would exceed the limit.
  *
- * Used by file-transcription to chunk forced-alignment work into
- * ≤30-second windows, since wav2vec2 attention is O(T²) and OOMs on
- * very long inputs.
+ * Single segments longer than `maxWindowMs` are emitted alone as `kind:'skip'`
+ * windows — they keep Whisper's original timestamps and never reach wav2vec2,
+ * which would OOM on tensors that long (attention is O(T²)).
  */
 export function groupSegmentsForAlignment(
   segments: TranscriptSegment[],
   maxWindowMs: number
-): Array<{ startMs: number; endMs: number; segments: TranscriptSegment[] }> {
-  const windows: Array<{ startMs: number; endMs: number; segments: TranscriptSegment[] }> = []
+): AlignmentWindow[] {
+  const windows: AlignmentWindow[] = []
   if (segments.length === 0) return windows
 
   let currentStart = segments[0].startMs
   let currentSegs: TranscriptSegment[] = []
 
-  for (const seg of segments) {
-    if (currentSegs.length > 0 && (seg.endMs - currentStart) > maxWindowMs) {
-      windows.push({
-        startMs: currentStart,
-        endMs: currentSegs[currentSegs.length - 1].endMs,
-        segments: currentSegs,
-      })
-      currentStart = seg.startMs
-      currentSegs = []
-    }
-    currentSegs.push(seg)
-  }
-  if (currentSegs.length > 0) {
+  const flushAlign = () => {
+    if (currentSegs.length === 0) return
     windows.push({
+      kind: 'align',
       startMs: currentStart,
       endMs: currentSegs[currentSegs.length - 1].endMs,
       segments: currentSegs,
     })
+    currentSegs = []
   }
+
+  for (const seg of segments) {
+    const segSpan = seg.endMs - seg.startMs
+    if (segSpan > maxWindowMs) {
+      // Oversized single segment → flush any in-progress align, then emit skip alone.
+      flushAlign()
+      windows.push({ kind: 'skip', segments: [seg] })
+      currentStart = seg.endMs   // any future segment starts a fresh align window
+      continue
+    }
+    if (currentSegs.length > 0 && (seg.endMs - currentStart) > maxWindowMs) {
+      flushAlign()
+      currentStart = seg.startMs
+    }
+    if (currentSegs.length === 0) currentStart = seg.startMs
+    currentSegs.push(seg)
+  }
+  flushAlign()
   return windows
 }
 

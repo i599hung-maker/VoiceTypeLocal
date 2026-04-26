@@ -46,7 +46,7 @@ describe('groupSegmentsForAlignment', () => {
     const segments = [seg(0, 5000, '一'), seg(5000, 10000, '二'), seg(10000, 15000, '三')]
     const windows = groupSegmentsForAlignment(segments, 30_000)
     expect(windows).toHaveLength(1)
-    expect(windows[0]).toEqual({ startMs: 0, endMs: 15000, segments })
+    expect(windows[0]).toEqual({ kind: 'align', startMs: 0, endMs: 15000, segments })
   })
 
   it('splits when adding next segment would exceed the limit', () => {

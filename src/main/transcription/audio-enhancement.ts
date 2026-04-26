@@ -94,7 +94,40 @@ function runDeepFilter(opts: DeepFilterRunOpts): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     // deep-filter writes <outputDir>/<basename(input)>; suffixing only happens
     // when output dir == input dir, which we never do.
-    const args = ['-o', opts.outputDir, opts.inputWavPath]
+    //
+    // Optional per-run tuning via env vars (unset = upstream defaults):
+    //   VTP_DENOISE_ATTEN_DB=N  → -a N            (0 = bypass, 100 = full
+    //                                              denoise, default 100)
+    //                                              Lower values preserve more
+    //                                              of the original signal —
+    //                                              useful for outdoor
+    //                                              recordings where wind /
+    //                                              ambient is best left intact.
+    //   VTP_DENOISE_MIN_DB=N    → --min-db-thresh N (default -15; raising it,
+    //                                              e.g. -10, skips the DNN
+    //                                              for quiet sections so
+    //                                              ambient passes through.)
+    //   VTP_DENOISE_PF=1        → --pf            (extra post-filter cleanup;
+    //                                              can over-process — default
+    //                                              off.)
+    const tuning: string[] = []
+    const attenDb = process.env.VTP_DENOISE_ATTEN_DB
+    if (attenDb && /^-?\d+(\.\d+)?$/.test(attenDb)) {
+      tuning.push('-a', attenDb)
+    }
+    const minDb = process.env.VTP_DENOISE_MIN_DB
+    if (minDb && /^-?\d+(\.\d+)?$/.test(minDb)) {
+      tuning.push('--min-db-thresh', minDb)
+    }
+    if (process.env.VTP_DENOISE_PF === '1') {
+      tuning.push('--pf')
+    }
+    const args = [...tuning, '-o', opts.outputDir, opts.inputWavPath]
+
+    if (tuning.length > 0) {
+      console.log('[deep-filter] tuning:', tuning.join(' '))
+    }
+
     const child = spawn(opts.binary, args, { stdio: ['ignore', 'ignore', 'pipe'] })
 
     let stderrTail = ''

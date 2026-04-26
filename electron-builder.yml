@@ -25,6 +25,7 @@ asarUnpack:
   - node_modules/@node-llama-cpp/**
   - node_modules/whisper-node/**
   - node_modules/ffmpeg-static/**
+  - node_modules/onnxruntime-node/**
 extraResources:
   - from: models/
     to: models/

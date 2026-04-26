@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  DenoiseMode,
   FileTranscribeOptions,
   FileTranscribeProgress,
   FileTranscriptionRecord,
@@ -18,7 +19,7 @@ export default function FileTranscribe() {
   const { queueStatus, removeItem: removeQueueItem, clearQueue } = useFileTranscribeQueue()
 
   const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([])
-  const [enhanceAudio, setEnhanceAudio] = useState(true)
+  const [denoiseMode, setDenoiseMode] = useState<DenoiseMode>('standard')
   const [useLLMCorrection, setUseLLMCorrection] = useState(false)
   const [keepAudio, setKeepAudio] = useState(false)
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
@@ -186,7 +187,7 @@ export default function FileTranscribe() {
         outputFormat: 'timestamped',
         useLLMCorrection,
         keepAudio,
-        enhanceAudio
+        denoiseMode
       }
       await window.api.enqueueMultiFileTranscription(selectedFiles, options)
       setSelectedFiles([])
@@ -194,7 +195,7 @@ export default function FileTranscribe() {
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     }
-  }, [selectedFiles, useLLMCorrection, keepAudio, enhanceAudio, resetProgress, toast])
+  }, [selectedFiles, useLLMCorrection, keepAudio, denoiseMode, resetProgress, toast])
 
   const cancel = useCallback(async () => {
     await clearQueue()
@@ -254,8 +255,8 @@ export default function FileTranscribe() {
 
       <IdlePanel
         selectedFiles={selectedFiles}
-        enhanceAudio={enhanceAudio}
-        onEnhanceAudio={setEnhanceAudio}
+        denoiseMode={denoiseMode}
+        onDenoiseMode={setDenoiseMode}
         useLLMCorrection={useLLMCorrection}
         onUseLLMCorrection={setUseLLMCorrection}
         keepAudio={keepAudio}
@@ -350,8 +351,8 @@ export default function FileTranscribe() {
 
 function IdlePanel(props: {
   selectedFiles: SelectedFile[]
-  enhanceAudio: boolean
-  onEnhanceAudio: (v: boolean) => void
+  denoiseMode: DenoiseMode
+  onDenoiseMode: (v: DenoiseMode) => void
   useLLMCorrection: boolean
   onUseLLMCorrection: (v: boolean) => void
   keepAudio: boolean
@@ -425,16 +426,21 @@ function IdlePanel(props: {
 
       {/* Options */}
       <div className="mt-6 space-y-5">
-        <label className="flex items-center gap-3 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={props.enhanceAudio}
-            onChange={e => props.onEnhanceAudio(e.target.checked)}
-            className="w-4 h-4"
-          />
-          <span className="text-sm font-medium text-slate-700">
-            音訊增強（降噪 + 音量正規化）
-            <span className="text-xs text-slate-500 ml-2">降低背景噪音與回音，建議多數情境啟用；乾淨錄音可關閉以加快處理速度</span>
+        <label className="flex items-center gap-3">
+          <span className="text-sm font-medium text-slate-700 shrink-0">音訊增強</span>
+          <select
+            value={props.denoiseMode}
+            onChange={e => props.onDenoiseMode(e.target.value as DenoiseMode)}
+            className="text-sm border border-slate-200 rounded px-2 py-1 bg-white cursor-pointer"
+          >
+            <option value="standard">標準（預設）</option>
+            <option value="mild">弱（戶外建議）</option>
+            <option value="off">關閉</option>
+          </select>
+          <span className="text-xs text-slate-500">
+            {props.denoiseMode === 'standard' && '完整降噪 + 音量正規化，適合多數室內錄音'}
+            {props.denoiseMode === 'mild' && '輕度降噪，保留環境感；適合戶外、現場、有風聲'}
+            {props.denoiseMode === 'off' && '不做任何處理，原始音訊直接送進辨識'}
           </span>
         </label>
 

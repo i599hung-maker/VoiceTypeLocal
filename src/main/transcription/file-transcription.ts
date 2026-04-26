@@ -480,7 +480,14 @@ export class FileTranscriptionManager {
     //      so a busted enhancement step never breaks transcription.
     let activeWavPath = decodedWavPath
     let enhanceMs: number | null = null
-    if (options.enhanceAudio) {
+    // Map UI denoiseMode to DeepFilterNet --atten-lim-db. 'off' skips the
+    // whole enhance step (incl. loudnorm); the other modes always include
+    // loudnorm and only differ in denoise strength.
+    const attenDbForMode: number | null =
+      options.denoiseMode === 'off' ? null
+      : options.denoiseMode === 'mild' ? 25
+      : 100 // 'standard'
+    if (attenDbForMode !== null) {
       const enhanceStart = Date.now()
       const enhancedPath = join(tempDir, 'audio-enhanced.wav')
       try {
@@ -489,6 +496,7 @@ export class FileTranscriptionManager {
           inputWavPath: decodedWavPath,
           outputWavPath: enhancedPath,
           signal,
+          attenDb: attenDbForMode,
           onProgress: (stage, p) => {
             const base = stage === 'denoise' ? 0.08 : 0.10
             emitStage('enhancing', {
@@ -499,7 +507,7 @@ export class FileTranscriptionManager {
         })
         activeWavPath = enhancedPath
         enhanceMs = Date.now() - enhanceStart
-        fileTranscribeLog('enhance.done', { jobId, enhanceMs })
+        fileTranscribeLog('enhance.done', { jobId, enhanceMs, denoiseMode: options.denoiseMode, attenDb: attenDbForMode })
       } catch (error) {
         if (signal.aborted) {
           emitStage('cancelled', { progress: 0, message: '已取消' })

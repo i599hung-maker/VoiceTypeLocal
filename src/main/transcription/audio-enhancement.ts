@@ -12,6 +12,13 @@ export interface EnhanceAudioOptions {
   outputWavPath: string
   signal?: AbortSignal
   onProgress?: (stage: EnhanceStage, progress: number) => void
+  /**
+   * Override DeepFilterNet's --atten-lim-db (0–100). Lower values preserve
+   * more of the original signal (useful for outdoor recordings). Omit to use
+   * upstream default 100. Always overridden by VTP_DENOISE_ATTEN_DB env var
+   * when set.
+   */
+  attenDb?: number
 }
 
 export function resolveDeepFilterBinary(): string {
@@ -59,7 +66,8 @@ export async function enhanceAudio(opts: EnhanceAudioOptions): Promise<void> {
       binary: resolveDeepFilterBinary(),
       inputWavPath: opts.inputWavPath,
       outputDir: intermediateDir,
-      signal: opts.signal
+      signal: opts.signal,
+      attenDb: opts.attenDb
     })
     if (!existsSync(denoisedPath)) {
       throw new Error('DeepFilterNet 未產生預期的輸出檔。')
@@ -88,6 +96,7 @@ interface DeepFilterRunOpts {
   inputWavPath: string
   outputDir: string
   signal?: AbortSignal
+  attenDb?: number
 }
 
 function runDeepFilter(opts: DeepFilterRunOpts): Promise<void> {
@@ -111,9 +120,13 @@ function runDeepFilter(opts: DeepFilterRunOpts): Promise<void> {
     //                                              can over-process — default
     //                                              off.)
     const tuning: string[] = []
-    const attenDb = process.env.VTP_DENOISE_ATTEN_DB
-    if (attenDb && /^-?\d+(\.\d+)?$/.test(attenDb)) {
-      tuning.push('-a', attenDb)
+    // Env var beats per-call attenDb beats upstream default. Documented this
+    // way so power users can pin a value across runs without UI roundtrips.
+    const envAtten = process.env.VTP_DENOISE_ATTEN_DB
+    if (envAtten && /^-?\d+(\.\d+)?$/.test(envAtten)) {
+      tuning.push('-a', envAtten)
+    } else if (typeof opts.attenDb === 'number' && Number.isFinite(opts.attenDb)) {
+      tuning.push('-a', String(opts.attenDb))
     }
     const minDb = process.env.VTP_DENOISE_MIN_DB
     if (minDb && /^-?\d+(\.\d+)?$/.test(minDb)) {

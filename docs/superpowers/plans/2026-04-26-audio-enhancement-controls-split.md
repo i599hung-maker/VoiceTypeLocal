@@ -109,7 +109,7 @@ export async function enhanceAudio(opts: EnhanceAudioOptions): Promise<void> {
 
   try {
     // Path of the audio after each stage. Starts as the caller's input;
-    // gets replaced with the denoised file if Step 1 runs.
+    // gets replaced with the denoised file if the denoise stage runs.
     let stagedPath = opts.inputWavPath
 
     if (runDenoise) {

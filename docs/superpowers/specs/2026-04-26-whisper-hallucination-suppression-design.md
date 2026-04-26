@@ -48,7 +48,11 @@ Audio input
   │   └─ enhanceAudio (DeepFilterNet + loudnorm) — default ON
   │
   ├─ Layer 2: Decoder configuration (prevent cross-segment loop propagation)
-  │   ├─ --no-context (-nc)        — break the prompt-propagation chain
+  │   ├─ --max-context 0 (-mc 0)   — break the prompt-propagation chain
+  │   │                              (functional equivalent of upstream
+  │   │                              --no-context, which is absent from
+  │   │                              the vendored whisper.cpp build —
+  │   │                              see commit bc5f089)
   │   ├─ --temperature-inc 0.2     — explicit fallback temperature increment
   │   └─ --entropy-thold 2.4       — explicit decoder fallback threshold
   │
@@ -92,13 +96,15 @@ The setting is component-local state, so this is a pure default flip with no mig
    '-ml', '40',
    '-sow',
    '-sns',
-+  '-nc',
++  '-mc', '0',
 +  '-tpi', '0.2',
 +  '-et', '2.4',
    '-oj',
    '-of', outStem
  ]
 ```
+
+**Note on `-mc 0` vs `-nc`**: this design originally specified `-nc` (`--no-context`) but verification against the vendored whisper.cpp binary in `vendor/whisper-darwin-arm64/` found `--no-context` absent. `-mc 0` (`--max-context 0`) is the functional equivalent — storing zero text-context tokens means no prior segment text gets fed as initial prompt to the next segment, breaking the same propagation chain. See commit `bc5f089` for the verification trail.
 
 ### Comment block update
 

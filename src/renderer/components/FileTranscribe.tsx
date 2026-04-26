@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  DenoiseMode,
+  EnhanceStrength,
   FileTranscribeOptions,
   FileTranscribeProgress,
   FileTranscriptionRecord,
@@ -19,7 +19,9 @@ export default function FileTranscribe() {
   const { queueStatus, removeItem: removeQueueItem, clearQueue } = useFileTranscribeQueue()
 
   const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([])
-  const [denoiseMode, setDenoiseMode] = useState<DenoiseMode>('standard')
+  const [enhanceDenoise, setEnhanceDenoise] = useState(true)
+  const [enhanceStrength, setEnhanceStrength] = useState<EnhanceStrength>('strong')
+  const [enhanceLoudnorm, setEnhanceLoudnorm] = useState(true)
   const [useLLMCorrection, setUseLLMCorrection] = useState(false)
   const [keepAudio, setKeepAudio] = useState(false)
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
@@ -187,7 +189,11 @@ export default function FileTranscribe() {
         outputFormat: 'timestamped',
         useLLMCorrection,
         keepAudio,
-        denoiseMode
+        enhance: {
+          denoise: enhanceDenoise,
+          denoiseStrength: enhanceStrength,
+          loudnorm: enhanceLoudnorm
+        }
       }
       await window.api.enqueueMultiFileTranscription(selectedFiles, options)
       setSelectedFiles([])
@@ -195,7 +201,7 @@ export default function FileTranscribe() {
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
     }
-  }, [selectedFiles, useLLMCorrection, keepAudio, denoiseMode, resetProgress, toast])
+  }, [selectedFiles, useLLMCorrection, keepAudio, enhanceDenoise, enhanceStrength, enhanceLoudnorm, resetProgress, toast])
 
   const cancel = useCallback(async () => {
     await clearQueue()
@@ -255,8 +261,12 @@ export default function FileTranscribe() {
 
       <IdlePanel
         selectedFiles={selectedFiles}
-        denoiseMode={denoiseMode}
-        onDenoiseMode={setDenoiseMode}
+        enhanceDenoise={enhanceDenoise}
+        onEnhanceDenoise={setEnhanceDenoise}
+        enhanceStrength={enhanceStrength}
+        onEnhanceStrength={setEnhanceStrength}
+        enhanceLoudnorm={enhanceLoudnorm}
+        onEnhanceLoudnorm={setEnhanceLoudnorm}
         useLLMCorrection={useLLMCorrection}
         onUseLLMCorrection={setUseLLMCorrection}
         keepAudio={keepAudio}
@@ -351,8 +361,12 @@ export default function FileTranscribe() {
 
 function IdlePanel(props: {
   selectedFiles: SelectedFile[]
-  denoiseMode: DenoiseMode
-  onDenoiseMode: (v: DenoiseMode) => void
+  enhanceDenoise: boolean
+  onEnhanceDenoise: (v: boolean) => void
+  enhanceStrength: EnhanceStrength
+  onEnhanceStrength: (v: EnhanceStrength) => void
+  enhanceLoudnorm: boolean
+  onEnhanceLoudnorm: (v: boolean) => void
   useLLMCorrection: boolean
   onUseLLMCorrection: (v: boolean) => void
   keepAudio: boolean
@@ -426,23 +440,54 @@ function IdlePanel(props: {
 
       {/* Options */}
       <div className="mt-6 space-y-5">
-        <label className="flex items-center gap-3">
-          <span className="text-sm font-medium text-slate-700 shrink-0">音訊增強</span>
-          <select
-            value={props.denoiseMode}
-            onChange={e => props.onDenoiseMode(e.target.value as DenoiseMode)}
-            className="text-sm border border-slate-200 rounded px-2 py-1 bg-white cursor-pointer"
-          >
-            <option value="standard">標準（預設）</option>
-            <option value="mild">弱（戶外建議）</option>
-            <option value="off">關閉</option>
-          </select>
-          <span className="text-xs text-slate-500">
-            {props.denoiseMode === 'standard' && '完整降噪 + 音量正規化，適合多數室內錄音'}
-            {props.denoiseMode === 'mild' && '輕度降噪，保留環境感；適合戶外、現場、有風聲'}
-            {props.denoiseMode === 'off' && '不做任何處理，原始音訊直接送進辨識'}
-          </span>
-        </label>
+        <div className="space-y-2">
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={props.enhanceDenoise}
+              onChange={e => props.onEnhanceDenoise(e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm font-medium text-slate-700">
+              降噪 (DeepFilterNet)
+              <span className="text-xs text-slate-500 ml-2">關閉則跳過 DeepFilter</span>
+            </span>
+          </label>
+
+          <div className="flex items-center gap-3 pl-7">
+            <span className="text-xs text-slate-500 shrink-0">強度</span>
+            <div className="inline-flex bg-slate-100 rounded-lg p-0.5">
+              {(['weak', 'medium', 'strong'] as const).map(s => (
+                <ToggleButton
+                  key={s}
+                  active={props.enhanceStrength === s}
+                  disabled={!props.enhanceDenoise}
+                  onClick={() => props.onEnhanceStrength(s)}
+                >
+                  {s === 'weak' ? '弱 25' : s === 'medium' ? '中 60' : '強 100'}
+                </ToggleButton>
+              ))}
+            </div>
+            <span className="text-xs text-slate-500">
+              {props.enhanceStrength === 'weak' && '保留環境感（戶外、現場）'}
+              {props.enhanceStrength === 'medium' && '日常室內折衷'}
+              {props.enhanceStrength === 'strong' && 'DeepFilter 預設，乾淨人聲'}
+            </span>
+          </div>
+
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={props.enhanceLoudnorm}
+              onChange={e => props.onEnhanceLoudnorm(e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm font-medium text-slate-700">
+              音量正規化 (loudnorm)
+              <span className="text-xs text-slate-500 ml-2">關閉則跳過 ffmpeg loudnorm</span>
+            </span>
+          </label>
+        </div>
 
         <label className="flex items-center gap-3 cursor-pointer">
           <input
@@ -615,13 +660,17 @@ function QueuePanel(props: {
   )
 }
 
-function ToggleButton(props: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+function ToggleButton(props: { active: boolean; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  const stateClass = props.disabled
+    ? 'text-slate-300 cursor-not-allowed'
+    : props.active
+      ? 'bg-white text-slate-900 shadow-sm cursor-pointer'
+      : 'text-slate-500 cursor-pointer'
   return (
     <button
       onClick={props.onClick}
-      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-        props.active ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
-      }`}
+      disabled={props.disabled}
+      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${stateClass}`}
     >
       {props.children}
     </button>

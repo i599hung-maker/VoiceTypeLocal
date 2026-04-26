@@ -4,6 +4,7 @@ import { basename, join } from 'path'
 import { randomUUID } from 'crypto'
 import type {
   AppSettingsData,
+  EnhanceStrength,
   FileTranscribeActiveJob,
   FileTranscribeOptions,
   FileTranscribeProgress,
@@ -476,18 +477,20 @@ export class FileTranscriptionManager {
     const decodeMs = Date.now() - decodeStart
 
     // 1.5) Optional audio enhancement: DeepFilterNet denoise + loudnorm.
-    //      Failures here are soft — log and fall back to the original WAV
-    //      so a busted enhancement step never breaks transcription.
+    //      Each stage is independently togglable from the UI; if both are
+    //      off, the whole step is skipped. Failures here are soft — log
+    //      and fall back to the original WAV so a busted enhancement step
+    //      never breaks transcription.
     let activeWavPath = decodedWavPath
     let enhanceMs: number | null = null
-    // Map UI denoiseMode to DeepFilterNet --atten-lim-db. 'off' skips the
-    // whole enhance step (incl. loudnorm); the other modes always include
-    // loudnorm and only differ in denoise strength.
-    const attenDbForMode: number | null =
-      options.denoiseMode === 'off' ? null
-      : options.denoiseMode === 'mild' ? 25
-      : 100 // 'standard'
-    if (attenDbForMode !== null) {
+    const STRENGTH_TO_ATTEN_DB: Record<EnhanceStrength, number> = {
+      weak: 25, medium: 60, strong: 100
+    }
+    const { denoise, denoiseStrength, loudnorm } = options.enhance
+    const attenDbForRun: number | null = denoise ? STRENGTH_TO_ATTEN_DB[denoiseStrength] : null
+    const shouldEnhance = denoise || loudnorm
+
+    if (shouldEnhance) {
       const enhanceStart = Date.now()
       const enhancedPath = join(tempDir, 'audio-enhanced.wav')
       try {
@@ -496,7 +499,8 @@ export class FileTranscriptionManager {
           inputWavPath: decodedWavPath,
           outputWavPath: enhancedPath,
           signal,
-          attenDb: attenDbForMode,
+          attenDb: attenDbForRun,
+          runLoudnorm: loudnorm,
           onProgress: (stage, p) => {
             const base = stage === 'denoise' ? 0.08 : 0.10
             emitStage('enhancing', {
@@ -507,7 +511,11 @@ export class FileTranscriptionManager {
         })
         activeWavPath = enhancedPath
         enhanceMs = Date.now() - enhanceStart
-        fileTranscribeLog('enhance.done', { jobId, enhanceMs, denoiseMode: options.denoiseMode, attenDb: attenDbForMode })
+        fileTranscribeLog('enhance.done', {
+          jobId, enhanceMs,
+          enhance: options.enhance,
+          attenDb: attenDbForRun
+        })
       } catch (error) {
         if (signal.aborted) {
           emitStage('cancelled', { progress: 0, message: '已取消' })

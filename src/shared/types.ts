@@ -108,21 +108,26 @@ export interface TranscriptParagraph {
 }
 
 /**
- * Audio enhancement strength selector.
- * - 'off':      skip both denoise and loudnorm (fastest; raw audio to ASR)
- * - 'mild':     light denoise (atten-lim 25 dB) + loudnorm; preserves
- *               environmental ambience — recommended for outdoor recordings
- *               where aggressive denoise hurts more than helps
- * - 'standard': full denoise (atten-lim 100 dB) + loudnorm; default for
- *               typical indoor / meeting / interview recordings
+ * Audio enhancement controls. Two pipeline stages can be toggled
+ * independently:
+ *   - DeepFilterNet denoise (with strength selector)
+ *   - ffmpeg loudnorm (binary on/off)
+ * Both off = raw decoded WAV goes straight to ASR.
  */
-export type DenoiseMode = 'off' | 'mild' | 'standard'
+export type EnhanceStrength = 'weak' | 'medium' | 'strong'
+
+export interface EnhanceOptions {
+  denoise: boolean
+  /** Ignored when denoise === false. */
+  denoiseStrength: EnhanceStrength
+  loudnorm: boolean
+}
 
 export interface FileTranscribeOptions {
   outputFormat: FileTranscribeOutputFormat
   useLLMCorrection: boolean
   keepAudio: boolean
-  denoiseMode: DenoiseMode
+  enhance: EnhanceOptions
 }
 
 export interface FileTranscriptionRecord {

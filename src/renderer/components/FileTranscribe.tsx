@@ -454,7 +454,7 @@ function IdlePanel(props: {
             </span>
           </label>
 
-          <div className="flex items-center gap-3 pl-7">
+          <div className={`flex items-center gap-3 pl-7 ${!props.enhanceDenoise ? 'opacity-40' : ''}`}>
             <span className="text-xs text-slate-500 shrink-0">強度</span>
             <div className="inline-flex bg-slate-100 rounded-lg p-0.5">
               {(['weak', 'medium', 'strong'] as const).map(s => (

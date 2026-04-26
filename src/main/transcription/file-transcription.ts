@@ -56,6 +56,10 @@ const OVERLAP_DEDUP_SLACK_MS = 250
  *  audio in ~20–60s; 3 minutes is a very generous stall-detection threshold. */
 const PER_CHUNK_STALL_TIMEOUT_MS = 3 * 60 * 1000
 
+const STRENGTH_TO_ATTEN_DB: Record<EnhanceStrength, number> = {
+  weak: 25, medium: 60, strong: 100
+}
+
 interface ActiveJob {
   id: string
   fileName: string
@@ -483,9 +487,6 @@ export class FileTranscriptionManager {
     //      never breaks transcription.
     let activeWavPath = decodedWavPath
     let enhanceMs: number | null = null
-    const STRENGTH_TO_ATTEN_DB: Record<EnhanceStrength, number> = {
-      weak: 25, medium: 60, strong: 100
-    }
     const { denoise, denoiseStrength, loudnorm } = options.enhance
     const attenDbForRun: number | null = denoise ? STRENGTH_TO_ATTEN_DB[denoiseStrength] : null
     const shouldEnhance = denoise || loudnorm

@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   isHallucination,
-  filterHallucinatedSegments
-} from '../../src/main/transcription/hallucination-filter'
-import {
+  filterHallucinatedSegments,
   collapseRepetitiveRuns,
   REPETITIVE_RUN_PLACEHOLDER_PREFIX,
 } from '../../src/main/transcription/hallucination-filter'
@@ -309,5 +307,25 @@ describe('collapseRepetitiveRuns', () => {
     const copy = [...input]
     collapseRepetitiveRuns(input)
     expect(input).toEqual(copy)
+  })
+
+  it('uses long-text threshold (3) for exactly 5-char text (boundary check)', () => {
+    // Length-5 text: 'ABCDE' (5 chars). Should use threshold 3, so 3 repeats collapses.
+    const input = Array.from({ length: 3 }, (_, i) =>
+      seg(i * 1000, i * 1000 + 1000, 'ABCDE')
+    )
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toHaveLength(1)
+    expect(out.collapsedRuns[0].segmentCount).toBe(3)
+  })
+
+  it('uses short-text threshold (5) for exactly 4-char text (boundary check)', () => {
+    // Length-4 text: 'ABCD'. Should use threshold 5, so 4 repeats does NOT collapse.
+    const input = Array.from({ length: 4 }, (_, i) =>
+      seg(i * 1000, i * 1000 + 1000, 'ABCD')
+    )
+    const out = collapseRepetitiveRuns(input)
+    expect(out.segments).toEqual(input)
+    expect(out.collapsedRuns).toEqual([])
   })
 })

@@ -101,7 +101,7 @@ export function filterHallucinatedSegments(
  */
 export const REPETITIVE_RUN_PLACEHOLDER_PREFIX = '[Whisper 重複循環，跳過'
 
-interface CollapsedRun {
+export interface CollapsedRun {
   startMs: number
   endMs: number
   runText: string

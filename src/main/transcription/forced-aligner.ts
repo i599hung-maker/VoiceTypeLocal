@@ -1,29 +1,48 @@
-import { app } from 'electron'
+import { app, utilityProcess } from 'electron'
+import type { UtilityProcess } from 'electron'
 import { createWriteStream, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'fs'
 import { join } from 'path'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import { ALIGNMENT_MODEL } from '../../shared/alignment-model'
 import type { AlignmentModelStatus } from '../../shared/types'
-import {
-  forcedAlign,
-  forcedAlignSamples,
-  loadAlignmentSession,
-  type AlignmentSession,
-  type CharTimestamp,
-} from './forced-alignment'
-import { fileTranscribeLog, memSnapshotMB } from './transcribe-log'
+import { wavBufferToFloat32, type CharTimestamp } from './forced-alignment'
+import { fileTranscribeLog } from './transcribe-log'
+
+const ALIGN_CALL_TIMEOUT_MS = 30_000
+
+interface AlignRequest {
+  id: number
+  type: 'align'
+  samples: Float32Array
+  text: string
+}
+
+type AlignResponse =
+  | { id: number; ok: true; result: CharTimestamp[] }
+  | { id: number; ok: false; error: string }
+
+interface PendingCall {
+  resolve: (value: CharTimestamp[]) => void
+  reject: (reason: Error) => void
+  timer: NodeJS.Timeout
+}
 
 /**
  * Manages the lifecycle of the wav2vec2 alignment ONNX model:
- * download / cancel / delete + lazy ONNX session creation.
+ * download / cancel / delete + lazy worker process for inference.
  *
- * Mirrors the structure of WhisperManager. One singleton per main process.
+ * Inference runs in a utility process so that an ORT crash (OOM, SIGTRAP)
+ * cannot kill the main app. The worker is forked on the first align call
+ * and respawned automatically on the next call after any unexpected exit.
  */
 export class ForcedAlignerManager {
-  private session: AlignmentSession | null = null
   private downloadAbort: AbortController | null = null
   private currentStatus: AlignmentModelStatus = { state: 'not-downloaded' }
+
+  private worker: UtilityProcess | null = null
+  private pendingCalls: Map<number, PendingCall> = new Map()
+  private nextId = 1
 
   getModelDir(): string {
     const dir = join(app.getPath('userData'), 'models', 'alignment')
@@ -42,7 +61,6 @@ export class ForcedAlignerManager {
   isDownloaded(): boolean {
     if (!existsSync(this.modelPath()) || !existsSync(this.vocabPath())) return false
     try {
-      // Smaller than this means a corrupt or partial download — treat as missing.
       return statSync(this.modelPath()).size > 1_000_000
     } catch {
       return false
@@ -63,14 +81,10 @@ export class ForcedAlignerManager {
       this.currentStatus = { state: 'ready' }
       return this.currentStatus
     }
-
     this.downloadAbort = new AbortController()
     const signal = this.downloadAbort.signal
-
     try {
-      // Vocab first (small)
       await this.downloadFile(ALIGNMENT_MODEL.vocabUrl, this.vocabPath(), signal)
-      // Then model (large; this drives the progress UI)
       await this.downloadFile(ALIGNMENT_MODEL.modelUrl, this.modelPath(), signal, onProgress)
       this.currentStatus = { state: 'ready' }
     } catch (error) {
@@ -98,7 +112,6 @@ export class ForcedAlignerManager {
     }
     const total = Number(response.headers.get('content-length') ?? '0')
     let received = 0
-
     const tap = new Transform({
       transform: (chunk: Buffer, _enc, cb) => {
         received += chunk.length
@@ -114,7 +127,6 @@ export class ForcedAlignerManager {
         cb(null, chunk)
       },
     })
-
     try {
       await pipeline(
         Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
@@ -126,62 +138,98 @@ export class ForcedAlignerManager {
     } catch (error) {
       try {
         if (existsSync(tempPath)) unlinkSync(tempPath)
-      } catch {
-        // ignore temp cleanup errors
-      }
+      } catch { /* ignore */ }
       throw error
     }
   }
 
   delete(): void {
-    this.session = null
+    this.killWorker('model deleted')
     for (const p of [this.modelPath(), this.vocabPath()]) {
       try { unlinkSync(p) } catch { /* ignore */ }
     }
     this.currentStatus = { state: 'not-downloaded' }
   }
 
-  async getOrCreateSession(): Promise<AlignmentSession> {
-    if (this.session) return this.session
-    if (!this.isDownloaded()) {
-      fileTranscribeLog('aligner.session.create.skip', { reason: 'model not downloaded' })
-      throw new Error('alignment model not downloaded')
-    }
-    fileTranscribeLog('aligner.session.create.start', {
-      modelPath: this.modelPath(),
-      vocabPath: this.vocabPath(),
-      mem: memSnapshotMB(),
-    })
-    const start = Date.now()
-    try {
-      this.session = await loadAlignmentSession(this.modelPath(), this.vocabPath())
-      fileTranscribeLog('aligner.session.create.done', {
-        loadMs: Date.now() - start,
-        inputNames: this.session.ortSession.inputNames,
-        outputNames: this.session.ortSession.outputNames,
-        vocabSize: this.session.vocab.size,
-        blankTokenId: this.session.blankTokenId,
-        unkTokenId: this.session.unkTokenId,
-        mem: memSnapshotMB(),
-      })
-      return this.session
-    } catch (error) {
-      fileTranscribeLog('aligner.session.create.error', {
-        loadMs: Date.now() - start,
-        error: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
-      })
-      throw error
-    }
-  }
-
   async forcedAlign(wavBuffer: Buffer, text: string): Promise<CharTimestamp[]> {
-    const session = await this.getOrCreateSession()
-    return forcedAlign(wavBuffer, text, session)
+    if (text.length === 0) return []
+    const samples = wavBufferToFloat32(wavBuffer)
+    return this.forcedAlignSamples(samples, text)
   }
 
   async forcedAlignSamples(samples: Float32Array, text: string): Promise<CharTimestamp[]> {
-    const session = await this.getOrCreateSession()
-    return forcedAlignSamples(samples, text, session)
+    if (text.length === 0) return []
+    if (!this.isDownloaded()) {
+      throw new Error('alignment model not downloaded')
+    }
+    await this.ensureWorker()
+    const id = this.nextId++
+    const worker = this.worker
+    if (!worker) {
+      throw new Error('alignment worker unavailable')
+    }
+    return new Promise<CharTimestamp[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pendingCalls.delete(id)) {
+          reject(new Error(`alignment timed out after ${ALIGN_CALL_TIMEOUT_MS}ms`))
+        }
+      }, ALIGN_CALL_TIMEOUT_MS)
+      this.pendingCalls.set(id, { resolve, reject, timer })
+      const req: AlignRequest = { id, type: 'align', samples, text }
+      worker.postMessage(req)
+    })
+  }
+
+  private async ensureWorker(): Promise<void> {
+    if (this.worker) return
+    const workerPath = join(__dirname, 'alignment-worker.cjs')
+    fileTranscribeLog('aligner.worker.fork', {
+      workerPath,
+      modelPath: this.modelPath(),
+      vocabPath: this.vocabPath(),
+    })
+    const child = utilityProcess.fork(
+      workerPath,
+      [this.modelPath(), this.vocabPath()],
+      { stdio: 'inherit' },
+    )
+    this.worker = child
+
+    child.on('message', (raw: unknown) => {
+      const msg = raw as AlignResponse
+      if (!msg || typeof (msg as { id?: number }).id !== 'number') return
+      const pending = this.pendingCalls.get(msg.id)
+      if (!pending) return
+      this.pendingCalls.delete(msg.id)
+      clearTimeout(pending.timer)
+      if (msg.ok) {
+        pending.resolve(msg.result)
+      } else {
+        pending.reject(new Error(msg.error))
+      }
+    })
+
+    child.on('exit', (code) => {
+      fileTranscribeLog('aligner.worker.exit', {
+        code,
+        pendingCount: this.pendingCalls.size,
+      })
+      const err = new Error(`alignment worker exited (code=${code})`)
+      for (const pending of this.pendingCalls.values()) {
+        clearTimeout(pending.timer)
+        pending.reject(err)
+      }
+      this.pendingCalls.clear()
+      this.worker = null
+    })
+  }
+
+  private killWorker(reason: string): void {
+    if (!this.worker) return
+    fileTranscribeLog('aligner.worker.kill', { reason })
+    try {
+      this.worker.kill()
+    } catch { /* ignore */ }
+    // exit handler will clear pendingCalls + null out worker
   }
 }

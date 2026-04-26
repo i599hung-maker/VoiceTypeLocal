@@ -484,7 +484,7 @@ function IdlePanel(props: {
             />
             <span className="text-sm font-medium text-slate-700">
               音量正規化 (loudnorm)
-              <span className="text-xs text-slate-500 ml-2">關閉則跳過 ffmpeg loudnorm</span>
+              <span className="text-xs text-slate-500 ml-2">拉平整段音量到 -16 LUFS，避免時大時小造成漏聽</span>
             </span>
           </label>
         </div>

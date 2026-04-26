@@ -22,7 +22,11 @@ import { correctTranscriptionLocal } from '../llm/local-llm'
 import { decodeMediaToWav, readWavInfo, readWavSliceAsWav } from './media-decode'
 import { enhanceAudio } from './audio-enhancement'
 import { groupIntoParagraphs } from './segment-paragrapher'
-import { collapseRepetitiveRuns, filterHallucinatedSegments } from './hallucination-filter'
+import {
+  REPETITIVE_RUN_PLACEHOLDER_PREFIX,
+  collapseRepetitiveRuns,
+  filterHallucinatedSegments,
+} from './hallucination-filter'
 import {
   applyAlignmentToSegments,
   groupSegmentsForAlignment,
@@ -765,8 +769,9 @@ export class FileTranscriptionManager {
         for (let i = 0; i < paragraphs.length; i++) {
           if (signal.aborted) throw new DOMException('cancelled', 'AbortError')
           const p = paragraphs[i]
+          const containsPlaceholder = p.text.includes(REPETITIVE_RUN_PLACEHOLDER_PREFIX)
           const hasCJK = /[一-鿿㐀-䶿]/.test(p.text)
-          const text = hasCJK
+          const text = (hasCJK && !containsPlaceholder)
             ? await correctTranscriptionLocal(p.text, settings, dictionary)
             : p.text
           corrected.push({ ...p, text })

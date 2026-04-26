@@ -18,7 +18,7 @@ export default function FileTranscribe() {
   const { queueStatus, removeItem: removeQueueItem, clearQueue } = useFileTranscribeQueue()
 
   const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([])
-  const [enhanceAudio, setEnhanceAudio] = useState(false)
+  const [enhanceAudio, setEnhanceAudio] = useState(true)
   const [useLLMCorrection, setUseLLMCorrection] = useState(false)
   const [keepAudio, setKeepAudio] = useState(false)
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
@@ -434,7 +434,7 @@ function IdlePanel(props: {
           />
           <span className="text-sm font-medium text-slate-700">
             音訊增強（降噪 + 音量正規化）
-            <span className="text-xs text-slate-500 ml-2">(實驗中；建議在手機/吵雜環境錄音時開啟)</span>
+            <span className="text-xs text-slate-500 ml-2">降低背景噪音與回音，建議多數情境啟用；乾淨錄音可關閉以加快處理速度</span>
           </span>
         </label>
 

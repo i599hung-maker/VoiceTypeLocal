@@ -213,6 +213,35 @@ function registerGlobalShortcut(accelerator: string, toggleRecording: () => Prom
 }
 
 app.whenReady().then(() => {
+  // TEMP: alignment-worker smoke (Risk #1 + #3). Removed in plan Task 4.
+  if (process.env.ALIGNMENT_WORKER_SMOKE === '1') {
+    const { utilityProcess } = electronModule as typeof import('electron')
+    const path = require('path') as typeof import('path')
+    const modelPath = path.join(
+      app.getPath('userData'),
+      'models',
+      'alignment',
+      'wav2vec2-zh-cn-int8.onnx',
+    )
+    console.log('[smoke] forking worker, model=', modelPath)
+    const child = utilityProcess.fork(
+      path.join(__dirname, 'alignment-worker.cjs'),
+      [modelPath],
+      { stdio: 'inherit' },
+    )
+    child.on('message', (msg) => {
+      console.log('[smoke] worker →', msg)
+      if ((msg as { ready?: boolean })?.ready) {
+        const arr = new Float32Array(1024)
+        for (let i = 0; i < arr.length; i++) arr[i] = i / 1024
+        child.postMessage(arr)
+      }
+    })
+    child.on('exit', (code) => {
+      console.log('[smoke] worker exit code=', code)
+    })
+  }
+
   Menu.setApplicationMenu(null)
   // Ensure Dock icon is visible on macOS
   if (process.platform === 'darwin' && app.dock) {

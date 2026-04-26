@@ -851,6 +851,7 @@ export class FileTranscriptionManager {
       llmModel,
       audioFileName,
       alignmentStatus,
+      enhance: enhanceMs !== null ? options.enhance : undefined,
       createdAt: new Date().toISOString(),
       timing: {
         decodeMs,

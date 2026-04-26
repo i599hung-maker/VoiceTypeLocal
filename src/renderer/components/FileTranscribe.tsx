@@ -316,6 +316,18 @@ export default function FileTranscribe() {
                     <span onClick={e => e.stopPropagation()}>
                       <TimingBadge timing={r.timing} />
                     </span>
+                    {r.enhance?.denoise && (
+                      <>
+                        <span>·</span>
+                        <span className="font-semibold">降噪 {strengthLabel(r.enhance.denoiseStrength)}</span>
+                      </>
+                    )}
+                    {r.enhance?.loudnorm && (
+                      <>
+                        <span>·</span>
+                        <span className="font-semibold">響度</span>
+                      </>
+                    )}
                     {r.llmCorrected && (
                       <>
                         <span>·</span>
@@ -825,6 +837,16 @@ function ResultView(props: {
               {record.whisperModel}
             </span>
           )}
+          {record.enhance?.denoise && (
+            <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+              降噪 {strengthLabel(record.enhance.denoiseStrength)}
+            </span>
+          )}
+          {record.enhance?.loudnorm && (
+            <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+              響度
+            </span>
+          )}
 
           {record.alignmentStatus === 'partial' && (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
@@ -1102,4 +1124,8 @@ function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
   if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function strengthLabel(s: EnhanceStrength): string {
+  return s === 'subtle' ? '微' : s === 'weak' ? '弱' : s === 'medium' ? '中' : '強'
 }

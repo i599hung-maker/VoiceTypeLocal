@@ -152,6 +152,14 @@ export interface FileTranscriptionRecord {
     totalMs: number
   }
   alignmentStatus?: AlignmentStatus  // undefined for records created before this feature
+  /**
+   * Audio enhancement actually applied to this transcription. Undefined for:
+   *   - legacy records created before this field was added
+   *   - jobs where the user disabled both stages (no enhancement attempted)
+   *   - jobs where enhancement was attempted but soft-fell-back to the
+   *     original decoded WAV (i.e. enhanceMs is also null)
+   */
+  enhance?: EnhanceOptions
 }
 
 export type FileTranscribeStage =

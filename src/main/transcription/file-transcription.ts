@@ -32,10 +32,12 @@ import type { ForcedAlignerManager } from './forced-aligner'
 import { fileTranscribeLog, memSnapshotMB } from './transcribe-log'
 
 /** Max audio span per wav2vec2 inference call. wav2vec2 attention is O(T²);
- *  longer windows OOM on consumer hardware. WhisperX uses ~30s; we use 20s
- *  for extra headroom since onnxruntime-node's BFCArena is disabled (no
- *  per-call memory caching → less peak forgiveness). */
-const ALIGNMENT_WINDOW_MS = 20_000
+ *  longer windows OOM on consumer hardware. WhisperX uses ~30s; we match.
+ *  Single segments exceeding this cap are emitted as kind:'skip' windows
+ *  (see groupSegmentsForAlignment) and keep Whisper's original timestamps.
+ *  Worker isolation (utility process) catches any inference OOM, so
+ *  unaligned chunks fall back without killing the app. */
+const ALIGNMENT_WINDOW_MS = 30_000
 /** Audio sample rate fed to wav2vec2 (and produced by ffmpeg decode). */
 const ALIGNMENT_SAMPLE_RATE = 16_000
 

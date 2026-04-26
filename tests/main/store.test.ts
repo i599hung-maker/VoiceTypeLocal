@@ -11,7 +11,6 @@ describe('StoreManager', () => {
   describe('settings', () => {
     it('returns default settings initially', () => {
       const settings = store.getSettings()
-      expect(settings.geminiApiKey).toBe('')
       expect(settings.isLLMCorrectionEnabled).toBe(true)
       expect(settings.whisperModel).toBe('small')
       expect(settings.useWhisperServer).toBe(true)
@@ -22,8 +21,8 @@ describe('StoreManager', () => {
     })
 
     it('updates a single setting', () => {
-      store.setSetting('geminiApiKey', 'test-key-123')
-      expect(store.getSettings().geminiApiKey).toBe('test-key-123')
+      store.setSetting('triggerHotkey', 'Ctrl+Shift+Space')
+      expect(store.getSettings().triggerHotkey).toBe('Ctrl+Shift+Space')
     })
   })
 

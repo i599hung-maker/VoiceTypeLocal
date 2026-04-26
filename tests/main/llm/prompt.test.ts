@@ -10,9 +10,9 @@ function makeSettings(overrides: Partial<AppSettingsData> = {}): AppSettingsData
 describe('buildCorrectionPrompt', () => {
   it('always includes base correction module', () => {
     const result = buildCorrectionPrompt('測試文字', makeSettings(), [])
-    expect(result.system).toContain('語音辨識後處理助手')
-    expect(result.system).toContain('基本規則')
-    expect(result.user).toBe('測試文字')
+    expect(result.system).toContain('語音辨識後處理器')
+    expect(result.system).toContain('絕對規則')
+    expect(result.user).toBe('修正以下語音辨識文字：測試文字')
   })
 
   it('includes punctuation module when enabled', () => {

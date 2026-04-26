@@ -22,9 +22,9 @@ export interface EnhanceAudioOptions {
   attenDb?: number | null
   /**
    * When false, skip ffmpeg loudnorm (final output = denoised file, or
-   * inputWavPath if denoise was also skipped). Default true.
+   * inputWavPath if denoise was also skipped).
    */
-  runLoudnorm?: boolean
+  runLoudnorm: boolean
 }
 
 export function resolveDeepFilterBinary(): string {
@@ -64,7 +64,7 @@ export function resolveDeepFilterBinary(): string {
  */
 export async function enhanceAudio(opts: EnhanceAudioOptions): Promise<void> {
   const runDenoise = opts.attenDb !== null
-  const runLoudnormStage = opts.runLoudnorm !== false  // default true
+  const runLoudnormStage = opts.runLoudnorm
   const intermediateDir = join(app.getPath('temp'), `vtp-enhance-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
   mkdirSync(intermediateDir, { recursive: true })
   const denoisedPath = join(intermediateDir, basename(opts.inputWavPath))

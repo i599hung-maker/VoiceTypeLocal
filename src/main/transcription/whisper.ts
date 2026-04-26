@@ -287,6 +287,26 @@ export class WhisperManager {
     // -sns : suppress non-speech tokens — reduces phrase-substitution
     //        hallucinations (e.g. "明鏡與點點欄目", "字幕志願者") on
     //        low-confidence segments.
+    // -mc 0: --max-context 0. Store zero text-context tokens, which means
+    //        the previous segment's transcribed text is NOT fed as initial
+    //        prompt to the next segment. This breaks the dominant
+    //        cross-segment decoder-loop propagation mechanism: without it,
+    //        one bad segment ("在這裡面上的設計") gets fed to the next
+    //        segment as a prompt, biasing it toward the same output,
+    //        producing 30+ identical hallucinated segments on noisy/echo
+    //        audio. Functional equivalent of --no-context (which is absent
+    //        from this vendored whisper.cpp build). Trade-off: lose
+    //        LM-style coherence across segment boundaries (anaphora, topic
+    //        continuation). Acceptable because output is verbatim
+    //        transcription, paragraphs are timestamp-grouped, and
+    //        per-paragraph LLM correction recovers most coherence
+    //        downstream.
+    // -tpi 0.2 / -et 2.4: explicit values matching whisper.cpp defaults
+    //        for temperature-fallback (--temperature-inc) and entropy
+    //        threshold (--entropy-thold). Made explicit so future
+    //        whisper.cpp updates don't silently change in-engine fallback
+    //        behavior — these enable a higher-temperature retry when the
+    //        decoder produces low-entropy (repetitive) output.
     // --vad: feed the silero VAD model so silence/music regions are
     //        skipped before they reach the decoder. Without this, Whisper
     //        repeatedly enters decoder loops on long silent stretches
@@ -302,6 +322,9 @@ export class WhisperManager {
       '-ml', '40',
       '-sow',
       '-sns',
+      '-mc', '0',
+      '-tpi', '0.2',
+      '-et', '2.4',
       '-oj',
       '-of', outStem
     ]

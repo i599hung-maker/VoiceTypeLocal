@@ -284,20 +284,35 @@ export class WhisperManager {
     //        video-editor subtitles (each subtitle ~1 line).
     // -sow : split on word boundaries rather than token boundaries so CJK /
     //        Latin punctuation-aware splits look natural.
-    // NOTE: whisper.cpp's --vad has a timestamp-remap bug (v1.8.4): segments
-    //       after the first VAD region get reported in compressed time,
-    //       causing large drifts. We drop --vad here and instead filter
-    //       known YouTube-subtitle hallucinations in post-processing
-    //       (see hallucination-filter.ts).
+    // -sns : suppress non-speech tokens — reduces phrase-substitution
+    //        hallucinations (e.g. "明鏡與點點欄目", "字幕志願者") on
+    //        low-confidence segments.
+    // --vad: feed the silero VAD model so silence/music regions are
+    //        skipped before they reach the decoder. Without this, Whisper
+    //        repeatedly enters decoder loops on long silent stretches
+    //        (the "我還想說" repetition / YouTube-subtitle phrase substitution).
+    //        Historical caveat: whisper.cpp had a VAD timestamp-remap bug
+    //        in older builds (segments after the first VAD region were
+    //        reported in compressed time). If timestamp drift recurs,
+    //        revisit this branch and consider gating VAD behind a setting.
     const args = [
       '-m', modelPath,
       '-f', wavPath,
       '-l', 'zh',
       '-ml', '40',
       '-sow',
+      '-sns',
       '-oj',
       '-of', outStem
     ]
+
+    const vadModelPath = this.resolveVadModelPath()
+    if (vadModelPath) {
+      args.push('--vad', '--vad-model', vadModelPath)
+    } else {
+      console.warn('VoiceTypeLocal: silero VAD model not found, running without --vad (expect more hallucinations on silent regions)')
+    }
+
     if (whisperComputeType === 'cpu') {
       return ['-ng', ...args]
     }

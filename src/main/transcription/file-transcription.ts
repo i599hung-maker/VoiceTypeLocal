@@ -616,14 +616,26 @@ export class FileTranscriptionManager {
             const realigned: TranscriptSegment[] = []
             for (let w = 0; w < windows.length; w++) {
               const window = windows[w]
+
+              if (window.kind === 'skip') {
+                fileTranscribeLog('alignment.window.skip', {
+                  jobId,
+                  chunk: i + 1,
+                  window: w + 1,
+                  reason: 'segment exceeds maxWindowMs',
+                  segmentCount: window.segments.length,
+                  segmentSpanMs: window.segments[0].endMs - window.segments[0].startMs,
+                  textPreview: window.segments[0].text.slice(0, 30),
+                })
+                realigned.push(...window.segments)
+                continue
+              }
+
               const startSample = Math.max(0, Math.round(window.startMs / 1000 * ALIGNMENT_SAMPLE_RATE))
               const endSample = Math.min(samples.length, Math.round(window.endMs / 1000 * ALIGNMENT_SAMPLE_RATE))
               const slice = samples.subarray(startSample, endSample)
               const text = window.segments.map(s => s.text).join('')
 
-              // Log immediately before the ONNX call. If the process dies
-              // here (OOM etc.), the last log line will pinpoint exactly
-              // which window crashed us.
               fileTranscribeLog('alignment.window.infer.start', {
                 jobId,
                 chunk: i + 1,
@@ -649,7 +661,6 @@ export class FileTranscriptionManager {
                 mem: memSnapshotMB(),
               })
 
-              // Shift slice-local ms back to chunk-local ms.
               const shifted = charTimes.map(ct => ({
                 char: ct.char,
                 startMs: ct.startMs + window.startMs,

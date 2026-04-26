@@ -22,7 +22,7 @@ import { correctTranscriptionLocal } from '../llm/local-llm'
 import { decodeMediaToWav, readWavInfo, readWavSliceAsWav } from './media-decode'
 import { enhanceAudio } from './audio-enhancement'
 import { groupIntoParagraphs } from './segment-paragrapher'
-import { filterHallucinatedSegments } from './hallucination-filter'
+import { collapseRepetitiveRuns, filterHallucinatedSegments } from './hallucination-filter'
 import {
   applyAlignmentToSegments,
   groupSegmentsForAlignment,
@@ -726,8 +726,8 @@ export class FileTranscriptionManager {
       return
     }
 
-    // 3) Filter hallucinated segments (YouTube-subtitle residue, repeated-token
-    //    loops, etc.) that whisper produces during silence/music.
+    // 3a) Filter hallucinated segments (YouTube-subtitle residue, repeated-token
+    //     loops, etc.) that whisper produces during silence/music.
     const preFilterCount = segments.length
     segments = filterHallucinatedSegments(segments)
     if (segments.length < preFilterCount) {
@@ -736,6 +736,17 @@ export class FileTranscriptionManager {
         before: preFilterCount,
         after: segments.length,
         removed: preFilterCount - segments.length
+      })
+    }
+
+    // 3b) Collapse cross-segment decoder loops (Layer 3 safety net).
+    //     Runs after single-segment filter so its drops don't break runs.
+    const collapseResult = collapseRepetitiveRuns(segments)
+    segments = collapseResult.segments
+    if (collapseResult.collapsedRuns.length > 0) {
+      fileTranscribeLog('repetitive-run-collapsed', {
+        jobId,
+        collapsedRuns: collapseResult.collapsedRuns,
       })
     }
 

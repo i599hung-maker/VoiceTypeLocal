@@ -321,7 +321,7 @@ export default function FileTranscribe() {
                     {r.enhance?.loudnorm && (
                       <>
                         <span>·</span>
-                        <span className="font-semibold">響度</span>
+                        <span className="font-semibold">響度平衡</span>
                       </>
                     )}
                     {r.llmCorrected && (
@@ -490,7 +490,7 @@ function IdlePanel(props: {
               className="w-4 h-4"
             />
             <span className="text-sm font-medium text-slate-700">
-              音量正規化 (loudnorm)
+              響度平衡
               <span className="text-xs text-slate-500 ml-2">拉平整段音量到 -16 LUFS，避免時大時小造成漏聽</span>
             </span>
           </label>
@@ -826,7 +826,7 @@ function ResultView(props: {
           )}
           {record.enhance?.loudnorm && (
             <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-              響度
+              響度平衡
             </span>
           )}
 

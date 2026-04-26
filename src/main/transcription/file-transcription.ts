@@ -266,8 +266,9 @@ export class FileTranscriptionManager {
       for (let i = 0; i < original.paragraphs.length; i++) {
         if (signal.aborted) throw new DOMException('cancelled', 'AbortError')
         const p = original.paragraphs[i]
+        const containsPlaceholder = p.text.includes(REPETITIVE_RUN_PLACEHOLDER_PREFIX)
         const hasCJK = /[一-鿿㐀-䶿]/.test(p.text)
-        const text = hasCJK
+        const text = (hasCJK && !containsPlaceholder)
           ? await correctTranscriptionLocal(p.text, settings, dictionary)
           : p.text
         corrected.push({ ...p, text })

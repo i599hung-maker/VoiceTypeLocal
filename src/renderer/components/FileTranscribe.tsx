@@ -457,18 +457,19 @@ function IdlePanel(props: {
           <div className={`flex items-center gap-3 pl-7 ${!props.enhanceDenoise ? 'opacity-40' : ''}`}>
             <span className="text-xs text-slate-500 shrink-0">強度</span>
             <div className="inline-flex bg-slate-100 rounded-lg p-0.5">
-              {(['weak', 'medium', 'strong'] as const).map(s => (
+              {(['subtle', 'weak', 'medium', 'strong'] as const).map(s => (
                 <ToggleButton
                   key={s}
                   active={props.enhanceStrength === s}
                   disabled={!props.enhanceDenoise}
                   onClick={() => props.onEnhanceStrength(s)}
                 >
-                  {s === 'weak' ? '弱 25' : s === 'medium' ? '中 60' : '強 100'}
+                  {s === 'subtle' ? '微 10' : s === 'weak' ? '弱 25' : s === 'medium' ? '中 60' : '強 100'}
                 </ToggleButton>
               ))}
             </div>
             <span className="text-xs text-slate-500">
+              {props.enhanceStrength === 'subtle' && '幾乎保留全部原音，只削最強雜音'}
               {props.enhanceStrength === 'weak' && '保留環境感（戶外、現場）'}
               {props.enhanceStrength === 'medium' && '日常室內折衷'}
               {props.enhanceStrength === 'strong' && 'DeepFilter 預設，乾淨人聲'}

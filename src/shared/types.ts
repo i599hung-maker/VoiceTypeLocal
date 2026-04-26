@@ -114,7 +114,7 @@ export interface TranscriptParagraph {
  *   - ffmpeg loudnorm (binary on/off)
  * Both off = raw decoded WAV goes straight to ASR.
  */
-export type EnhanceStrength = 'weak' | 'medium' | 'strong'
+export type EnhanceStrength = 'subtle' | 'weak' | 'medium' | 'strong'
 
 export interface EnhanceOptions {
   denoise: boolean

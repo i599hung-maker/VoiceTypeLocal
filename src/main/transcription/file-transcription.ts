@@ -57,7 +57,7 @@ const OVERLAP_DEDUP_SLACK_MS = 250
 const PER_CHUNK_STALL_TIMEOUT_MS = 3 * 60 * 1000
 
 const STRENGTH_TO_ATTEN_DB: Record<EnhanceStrength, number> = {
-  weak: 25, medium: 60, strong: 100
+  subtle: 10, weak: 25, medium: 60, strong: 100
 }
 
 interface ActiveJob {

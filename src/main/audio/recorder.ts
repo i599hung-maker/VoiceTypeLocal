@@ -20,6 +20,12 @@ export class AudioRecorder {
   private startTime: number = 0
   private captureSampleRateHz: number = 16000
   onAudioLevel: ((level: number) => void) | null = null
+  /**
+   * Fired for every raw PCM chunk emitted by the recording backend.
+   * Used by live-transcription mode; push-to-talk leaves this null.
+   * Sample format: signed 16-bit little-endian mono at `sampleRateHz`.
+   */
+  onPcmChunk: ((chunk: Buffer, sampleRateHz: number) => void) | null = null
 
   private commandExists(command: string): boolean {
     const resolver = process.platform === 'win32' ? 'where' : 'which'
@@ -196,6 +202,10 @@ export class AudioRecorder {
         }
 
         this.audioChunks.push(chunk)
+
+        if (this.onPcmChunk) {
+          this.onPcmChunk(chunk, this.captureSampleRateHz)
+        }
 
         // Compute RMS audio level for visualizer
         if (this.onAudioLevel && chunk.byteLength >= 2) {

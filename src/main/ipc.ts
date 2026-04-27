@@ -10,6 +10,12 @@ import type {
   FileTranscribePickResult,
   FileTranscribeQueueStatus,
   FileTranscriptionRecord,
+  LiveTranscribeLanguage,
+  LiveTranscribeStartOptions,
+  LiveTranscribeStatus,
+  LiveTranscribeStopOptions,
+  LiveTranscriptSegment,
+  LiveTranscriptUpdate,
   QueuedFileItem,
   WhisperModelName,
   WhisperModelProgress,
@@ -20,6 +26,8 @@ import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
 import { WhisperServerManager } from './transcription/whisper-server'
+import { VadDrivenScheduler } from './transcription/vad-streaming'
+import { SileroVAD, resolveSileroVadModelPath } from './transcription/silero-vad'
 import { FileTranscriptionManager } from './transcription/file-transcription'
 import { ForcedAlignerManager } from './transcription/forced-aligner'
 import { correctTranscriptionLocal, onLocalModelFileChanged } from './llm/local-llm'
@@ -57,6 +65,44 @@ export function registerIpcHandlers(
 ): { toggleRecording: () => Promise<void>; cancelRecording: () => Promise<RecordingResult> } {
   let recorder: AudioRecorder | null = null
   let isRecording = false
+
+  // Live-transcription session state (continuous mic mode). Hoisted up here
+  // so push-to-talk handlers below can guard against concurrent use.
+  interface LiveSession {
+    recorder: AudioRecorder
+    scheduler: VadDrivenScheduler
+    vad: SileroVAD
+    segments: LiveTranscriptSegment[]
+    durationSec: number
+    startedAt: number
+    cancelled: boolean
+    /** Language picked at start; drives the LLM-applicability gate at stop. */
+    language: LiveTranscribeLanguage
+  }
+  let liveSession: LiveSession | null = null
+
+  /**
+   * Decide whether to run Gemma over a live-mode transcript. The Gemma
+   * correction prompt is tuned for Mandarin and tends to hallucinate /
+   * translate when fed predominantly non-Chinese text — observed in v1 with
+   * an English session that picked up two stray Chinese hallucinations from
+   * silent windows, which the old "any CJK char triggers LLM" gate let
+   * through and Gemma "corrected" into a Pinkoi-style shopping ad. Hence:
+   *
+   *   - 'zh' explicit  → always run (user intent is clearly Chinese)
+   *   - 'en' explicit  → never run (LLM has nothing useful to add)
+   *   - 'auto'         → only run when ≥60% of non-whitespace chars are CJK
+   */
+  const shouldRunLiveLLM = (rawText: string, language: LiveTranscribeLanguage): boolean => {
+    if (!rawText) return false
+    if (language === 'en') return false
+    if (language === 'zh') return true
+    const compact = rawText.replace(/\s+/g, '')
+    if (compact.length === 0) return false
+    const cjkMatches = compact.match(/[一-鿿㐀-䶿]/g)
+    const cjkRatio = (cjkMatches?.length ?? 0) / compact.length
+    return cjkRatio >= 0.6
+  }
 
   const forcedAligner = new ForcedAlignerManager()
 
@@ -166,6 +212,7 @@ export function registerIpcHandlers(
 
   const startRecordingInternal = async (): Promise<RecordingResult> => {
     if (isRecording) return { error: 'Already recording' }
+    if (liveSession) return { error: '即時逐字稿進行中，無法啟動快捷鍵錄音。' }
     const win = getMainWindow()
     isRecording = true
 
@@ -278,6 +325,239 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(IPC.CANCEL_RECORDING, cancelRecordingInternal)
+
+  // --- Live transcription (continuous mic → near-real-time text) ---
+  const emitLiveStatus = (status: LiveTranscribeStatus): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.LIVE_TRANSCRIBE_STATUS, status)
+      }
+    }
+  }
+
+  const emitLiveTranscriptUpdate = (update: LiveTranscriptUpdate): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.LIVE_TRANSCRIPT_UPDATE, update)
+      }
+    }
+  }
+
+  const emitLiveError = (message: string): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.LIVE_TRANSCRIBE_ERROR, message)
+      }
+    }
+  }
+
+  ipcMain.handle(IPC.START_LIVE_TRANSCRIBE, async (_event, options?: LiveTranscribeStartOptions) => {
+    if (isRecording) {
+      return { error: '已有錄音進行中，請先停止後再啟動即時逐字稿。' }
+    }
+    if (liveSession) {
+      return { error: '即時逐字稿已在進行中。' }
+    }
+
+    emitLiveStatus('preparing')
+
+    try {
+      await ensureMicrophoneAccess()
+
+      const settings = store.getSettings()
+      if (!settings.useWhisperServer) {
+        throw new Error('即時逐字稿目前需啟用 Whisper Server（設定 → 進階）。CLI 模式每段冷啟太慢，無法跟上即時轉錄。')
+      }
+
+      const modelPath = whisperManager.requireModelPath(
+        settings.customModelFolder || undefined,
+        settings.whisperModel
+      )
+      const language = options?.language ?? 'auto'
+
+      // SoX captures at 48kHz on macOS, 16kHz elsewhere — matches
+      // AudioRecorder.resolveCaptureSampleRate. We need this up-front so
+      // the VAD scheduler's resampler can be configured before the first
+      // chunk arrives.
+      const inputSampleRateHz = process.platform === 'darwin' ? 48_000 : 16_000
+
+      // Load Silero VAD up-front so a missing model fails fast (before SoX
+      // and the user sees "啟動中" forever).
+      const vad = new SileroVAD()
+      await vad.load(resolveSileroVadModelPath())
+
+      const session: LiveSession = {
+        recorder: new AudioRecorder(),
+        scheduler: null as unknown as VadDrivenScheduler,
+        vad,
+        segments: [],
+        durationSec: 0,
+        startedAt: Date.now(),
+        cancelled: false,
+        language
+      }
+
+      session.scheduler = new VadDrivenScheduler({
+        inputSampleRateHz,
+        buildWav: (samples, rate) => whisperManager.toWhisperWav(samples, rate),
+        transcribe: async (wavBuffer) => {
+          // Re-read settings each call so user toggles take effect mid-session.
+          // Note: suppressHallucinations was tried as a form-field but the
+          // bundled whisper.cpp server build appears to swallow unknown
+          // fields and return empty text rather than ignoring them, which
+          // silently broke transcription. Disabled until verified.
+          return whisperServerManager.transcribe(wavBuffer, modelPath, store.getSettings(), { language })
+        },
+        onSegment: (segment) => {
+          if (session.cancelled) return
+          session.segments.push(segment)
+          session.durationSec = Math.max(session.durationSec, segment.endSec)
+          emitLiveTranscriptUpdate({
+            segments: session.segments.slice(),
+            durationSec: session.durationSec,
+            isFinal: false
+          })
+        },
+        onError: (err) => {
+          console.error('VoiceTypePro: live utterance transcribe failed:', err)
+          emitLiveError(err.message)
+          // Keep session running — single utterance failure shouldn't kill the session.
+        }
+      }, vad)
+
+      session.recorder.onAudioLevel = (level: number) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) {
+            win.webContents.send(IPC.AUDIO_LEVEL, level)
+          }
+        }
+      }
+
+      session.recorder.onPcmChunk = (chunk, sampleRateHz) => {
+        if (session.cancelled) return
+        if (sampleRateHz !== inputSampleRateHz) {
+          console.warn(`VoiceTypePro: live VAD expected ${inputSampleRateHz}Hz but got ${sampleRateHz}Hz`)
+        }
+        session.scheduler.accept(chunk)
+      }
+
+      liveSession = session
+      await session.recorder.startRecording()
+
+      // Start may have been cancelled while waiting for SoX
+      if (liveSession !== session) {
+        try { await session.recorder.stopRecording() } catch { /* ignore */ }
+        try { await session.vad.dispose() } catch { /* ignore */ }
+        return { error: 'Cancelled' }
+      }
+
+      emitLiveStatus('recording')
+      return { ok: true }
+    } catch (error) {
+      // If VAD loaded but downstream failed, free its ONNX session.
+      if (liveSession?.vad) {
+        try { await liveSession.vad.dispose() } catch { /* ignore */ }
+      }
+      liveSession = null
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('VoiceTypePro: start live transcribe failed:', error)
+      emitLiveError(message)
+      emitLiveStatus('idle')
+      return { error: message }
+    }
+  })
+
+  ipcMain.handle(IPC.STOP_LIVE_TRANSCRIBE, async (_event, options: LiveTranscribeStopOptions) => {
+    if (!liveSession) return { error: '即時逐字稿尚未啟動。' }
+    const session = liveSession
+    liveSession = null
+    emitLiveStatus('finalizing')
+
+    try {
+      // Stop SoX first; recorder.stopRecording() returns concatenated samples.
+      // We discard the scheduler's leftover audio if the recorder hasn't given
+      // it to us yet — the recorder's chunk pump fires synchronously on
+      // stream 'data' events, so by the time stopRecording resolves the
+      // scheduler has all chunks and just needs to drain in-flight windows.
+      const recorderStopPromise = session.recorder.stopRecording().catch(err => {
+        console.error('VoiceTypePro: live recorder stop failed:', err)
+        return null
+      })
+
+      // Drain the scheduler — waits for the in-flight window plus a final
+      // partial flush of any leftover audio.
+      await session.scheduler.stop()
+
+      const recorderResult = await recorderStopPromise
+
+      const rawText = session.segments.map(s => s.text).join(' ').trim()
+
+      let correctedText = rawText
+      let llmApplied = false
+      const userRequestedLLM = options?.runLLM === true
+      if (userRequestedLLM && shouldRunLiveLLM(rawText, session.language)) {
+        try {
+          correctedText = await correctTranscriptionLocal(rawText, store.getSettings(), store.getDictionary())
+          llmApplied = true
+        } catch (err) {
+          console.error('VoiceTypePro: live LLM correction failed:', err)
+        }
+      }
+
+      let recordId: string | undefined
+      if (rawText && recorderResult) {
+        const settings = store.getSettings()
+        const wavBuffer = whisperManager.float32ToWav(recorderResult.samples, recorderResult.sampleRateHz)
+        const modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}-server-live`
+        const llmModelUsed = llmApplied ? LOCAL_LLM_MODEL_ID : null
+        const record = await store.addHistory(
+          rawText,
+          correctedText,
+          recorderResult.durationSeconds,
+          wavBuffer,
+          modelLabel,
+          undefined,
+          llmModelUsed,
+          'live'
+        )
+        recordId = record.id
+      }
+
+      emitLiveTranscriptUpdate({
+        segments: session.segments.slice(),
+        durationSec: recorderResult?.durationSeconds ?? session.durationSec,
+        isFinal: true,
+        correctedText,
+        llmApplied,
+        llmRequested: userRequestedLLM,
+        recordId
+      })
+      emitLiveStatus('idle')
+
+      try { await session.vad.dispose() } catch { /* ignore */ }
+
+      return { ok: true, recordId }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('VoiceTypePro: stop live transcribe failed:', error)
+      emitLiveError(message)
+      emitLiveStatus('idle')
+      try { await session.vad.dispose() } catch { /* ignore */ }
+      return { error: message }
+    }
+  })
+
+  ipcMain.handle(IPC.CANCEL_LIVE_TRANSCRIBE, async () => {
+    if (!liveSession) return { error: '即時逐字稿尚未啟動。' }
+    const session = liveSession
+    liveSession = null
+    session.cancelled = true
+    try { await session.recorder.stopRecording() } catch { /* ignore */ }
+    try { await session.scheduler.stop() } catch { /* ignore */ }
+    try { await session.vad.dispose() } catch { /* ignore */ }
+    emitLiveStatus('idle')
+    return { ok: true }
+  })
 
   // --- Model ---
   ipcMain.handle(IPC.MODEL_STATUS, () => buildModelStatus())

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import type {
   AlignmentModelStatus,
   AppSettingsData,
@@ -6,6 +6,10 @@ import type {
   FileTranscribeProgress,
   FileTranscribeQueueStatus,
   FileTranscriptionRecord,
+  LiveTranscribeStartOptions,
+  LiveTranscribeStatus,
+  LiveTranscriptSegment,
+  LiveTranscriptUpdate,
   TranscriptionRecord
 } from '../../shared/types'
 
@@ -169,6 +173,88 @@ export function useAlignmentModelStatus() {
   }, [])
 
   return { status, download, cancel, delete: remove }
+}
+
+export function useLiveTranscribe() {
+  const [status, setStatus] = useState<LiveTranscribeStatus>('idle')
+  const [segments, setSegments] = useState<LiveTranscriptSegment[]>([])
+  const [durationSec, setDurationSec] = useState<number>(0)
+  const [audioLevel, setAudioLevel] = useState<number>(0)
+  const [error, setError] = useState<string | null>(null)
+  const [finalResult, setFinalResult] = useState<{
+    correctedText: string
+    recordId?: string
+    llmApplied: boolean
+    llmRequested: boolean
+  } | null>(null)
+  // Decay the level meter so it falls off naturally between events.
+  const decayTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    const offStatus = window.api.onLiveTranscribeStatus((s) => {
+      setStatus(s)
+      if (s === 'recording') {
+        // Reset when a new session begins.
+        setError(null)
+        setFinalResult(null)
+      }
+    })
+    const offUpdate = window.api.onLiveTranscriptUpdate((u: LiveTranscriptUpdate) => {
+      setSegments(u.segments)
+      setDurationSec(u.durationSec)
+      if (u.isFinal) {
+        setFinalResult({
+          correctedText: u.correctedText ?? u.segments.map(s => s.text).join(' '),
+          recordId: u.recordId,
+          llmApplied: u.llmApplied ?? false,
+          llmRequested: u.llmRequested ?? false
+        })
+      }
+    })
+    const offError = window.api.onLiveTranscribeError((message) => {
+      setError(message)
+    })
+    const offLevel = window.api.onAudioLevel((level) => {
+      setAudioLevel(level)
+      if (decayTimer.current) window.clearTimeout(decayTimer.current)
+      decayTimer.current = window.setTimeout(() => setAudioLevel(0), 250)
+    })
+    return () => {
+      offStatus(); offUpdate(); offError(); offLevel()
+      if (decayTimer.current) window.clearTimeout(decayTimer.current)
+    }
+  }, [])
+
+  const start = useCallback(async (options?: LiveTranscribeStartOptions) => {
+    setSegments([])
+    setDurationSec(0)
+    setError(null)
+    setFinalResult(null)
+    return window.api.startLiveTranscribe(options)
+  }, [])
+
+  const stop = useCallback(async (runLLM: boolean) => {
+    return window.api.stopLiveTranscribe({ runLLM })
+  }, [])
+
+  const cancel = useCallback(async () => {
+    setSegments([])
+    setDurationSec(0)
+    setFinalResult(null)
+    return window.api.cancelLiveTranscribe()
+  }, [])
+
+  return {
+    status,
+    segments,
+    durationSec,
+    audioLevel,
+    error,
+    finalResult,
+    start,
+    stop,
+    cancel
+  }
 }
 
 export function useRecordingStatus() {

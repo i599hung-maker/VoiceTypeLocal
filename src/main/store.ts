@@ -8,6 +8,7 @@ import type {
   AppSettingsData,
   DictionaryEntry,
   FileTranscriptionRecord,
+  TranscriptionKind,
   TranscriptionRecord,
   StageTiming
 } from '../shared/types'
@@ -140,7 +141,8 @@ export class StoreManager {
     wavBuffer: Buffer | null,
     whisperModel: string,
     timing?: StageTiming,
-    llmModel?: string | null
+    llmModel?: string | null,
+    kind?: TranscriptionKind
   ): Promise<TranscriptionRecord> {
     const id = randomUUID()
     let audioFileName: string | null = null
@@ -159,7 +161,8 @@ export class StoreManager {
       audioFileName,
       whisperModel,
       llmModel: llmModel ?? null,
-      ...(timing ? { timing } : {})
+      ...(timing ? { timing } : {}),
+      ...(kind ? { kind } : {})
     }
 
     const history = this.getHistory()

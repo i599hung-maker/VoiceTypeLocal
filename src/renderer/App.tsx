@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import Sidebar, { type Page } from './components/Sidebar'
 import Dashboard from './components/Dashboard'
+import LiveTranscribe from './components/LiveTranscribe'
 import Settings from './components/Settings'
 import History from './components/History'
 import PersonalDictionary from './components/PersonalDictionary'
@@ -22,6 +23,7 @@ export default function App() {
           {/* Page Content */}
           <div className="flex-1 overflow-auto">
             {page === 'dashboard' && <Dashboard />}
+            {page === 'live-transcribe' && <LiveTranscribe />}
             {page === 'file-transcribe' && <FileTranscribe />}
             {page === 'settings' && <Settings />}
             {page === 'dictionary' && <PersonalDictionary />}

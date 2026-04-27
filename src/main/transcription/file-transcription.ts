@@ -147,12 +147,10 @@ export class FileTranscriptionManager {
   }
 
   clearQueue(): void {
-    // Cancel active job if any
     if (this.activeJob) {
       this.activeJob.abort.abort()
     }
-    // Keep only done/error items for reference, remove pending
-    this.queue = this.queue.filter(q => q.status === 'done' || q.status === 'error')
+    this.queue = []
     this.emitQueueChanged()
   }
 
@@ -361,7 +359,6 @@ export class FileTranscriptionManager {
   private onJobFinished(jobId: string): void {
     const item = this.queue.find(q => q.jobId === jobId)
     if (item && item.status === 'active') {
-      // Status is set based on the last progress event
       const lastProg = this.findLastProgressForJob(jobId)
       if (lastProg?.stage === 'done') {
         item.status = 'done'
@@ -371,7 +368,13 @@ export class FileTranscriptionManager {
         item.status = 'error'
         item.error = lastProg.error
       } else {
-        item.status = 'done' // fallback
+        item.status = 'done'
+      }
+      // Auto-remove terminal items so the queue only shows pending/active work.
+      // Keep 'error' so the failure stays visible after the toast disappears.
+      if (item.status === 'done' || item.status === 'cancelled') {
+        const idx = this.queue.indexOf(item)
+        if (idx !== -1) this.queue.splice(idx, 1)
       }
     }
     this.emitQueueChanged()

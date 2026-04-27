@@ -8,6 +8,10 @@ import type {
   FileTranscribeQueueStatus,
   FileTranscribeStartResult,
   FileTranscriptionRecord,
+  LiveTranscribeStartOptions,
+  LiveTranscribeStatus,
+  LiveTranscribeStopOptions,
+  LiveTranscriptUpdate,
   QueuedFileItem,
   ComputeDiagnostics,
   WhisperModelName,
@@ -41,6 +45,29 @@ const api = {
   startRecording: () => ipcRenderer.invoke(IPC.START_RECORDING),
   stopRecording: () => ipcRenderer.invoke(IPC.STOP_RECORDING),
   cancelRecording: () => ipcRenderer.invoke(IPC.CANCEL_RECORDING),
+
+  // Live transcription (continuous mic → near-real-time text)
+  startLiveTranscribe: (options?: LiveTranscribeStartOptions): Promise<{ ok?: true; error?: string }> =>
+    ipcRenderer.invoke(IPC.START_LIVE_TRANSCRIBE, options ?? {}),
+  stopLiveTranscribe: (options: LiveTranscribeStopOptions): Promise<{ ok?: true; error?: string; recordId?: string }> =>
+    ipcRenderer.invoke(IPC.STOP_LIVE_TRANSCRIBE, options),
+  cancelLiveTranscribe: (): Promise<{ ok?: true; error?: string }> =>
+    ipcRenderer.invoke(IPC.CANCEL_LIVE_TRANSCRIBE),
+  onLiveTranscribeStatus: (callback: (status: LiveTranscribeStatus) => void) => {
+    const listener = (_event: unknown, status: LiveTranscribeStatus) => callback(status)
+    ipcRenderer.on(IPC.LIVE_TRANSCRIBE_STATUS, listener)
+    return () => ipcRenderer.removeListener(IPC.LIVE_TRANSCRIBE_STATUS, listener)
+  },
+  onLiveTranscriptUpdate: (callback: (update: LiveTranscriptUpdate) => void) => {
+    const listener = (_event: unknown, update: LiveTranscriptUpdate) => callback(update)
+    ipcRenderer.on(IPC.LIVE_TRANSCRIPT_UPDATE, listener)
+    return () => ipcRenderer.removeListener(IPC.LIVE_TRANSCRIPT_UPDATE, listener)
+  },
+  onLiveTranscribeError: (callback: (error: string) => void) => {
+    const listener = (_event: unknown, error: string) => callback(error)
+    ipcRenderer.on(IPC.LIVE_TRANSCRIBE_ERROR, listener)
+    return () => ipcRenderer.removeListener(IPC.LIVE_TRANSCRIBE_ERROR, listener)
+  },
 
   // Whisper model
   getModelStatus: (): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_STATUS),

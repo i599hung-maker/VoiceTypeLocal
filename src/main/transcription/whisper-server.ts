@@ -22,12 +22,17 @@ type WhisperServerSettingKey =
   | 'whisperServerAutoStandby'
   | 'whisperServerIdleTimeoutMinutes'
 
+/** Default language whisper-server is started with for push-to-talk / file
+ * transcribe. Live mode overrides this per-session via transcribe options. */
+const DEFAULT_WHISPER_LANGUAGE = 'zh'
+
 export class WhisperServerManager {
   private process: ChildProcessByStdio<null, Readable, Readable> | null = null
   private port: number | null = null
   private activeModelPath: string | null = null
   private activeBinaryPath: string | null = null
   private activeComputeType: WhisperComputeType | null = null
+  private activeLanguage: string | null = null
   private startingPromise: Promise<void> | null = null
   private idleTimer: NodeJS.Timeout | null = null
   private idleTimeoutMs = 30 * 60 * 1000
@@ -37,10 +42,12 @@ export class WhisperServerManager {
   async transcribe(
     wavBuffer: Buffer,
     modelPath: string,
-    settings: AppSettingsData
+    settings: AppSettingsData,
+    options?: { language?: string; suppressHallucinations?: boolean }
   ): Promise<string> {
     this.applyIdleSettings(settings)
-    await this.ensureServerReady(modelPath, settings.whisperComputeType)
+    const language = options?.language ?? DEFAULT_WHISPER_LANGUAGE
+    await this.ensureServerReady(modelPath, settings.whisperComputeType, language)
     this.markActivity()
 
     try {
@@ -48,6 +55,16 @@ export class WhisperServerManager {
       const blob = new Blob([wavBuffer], { type: 'audio/wav' })
       formData.append('file', blob, 'recording.wav')
       formData.append('response-format', 'json')
+
+      if (options?.suppressHallucinations) {
+        // Mirror the CLI path's hallucination-suppression flags
+        // (-mc 0, -et 2.4, -tpi 0.2) as form fields. Bundled server build
+        // accepts unknown fields silently if it doesn't support them, so
+        // worst case this is a no-op rather than an error.
+        formData.append('max_context', '0')
+        formData.append('entropy_thold', '2.4')
+        formData.append('temperature_inc', '0.2')
+      }
 
       const response = await fetch(this.getInferenceUrl(), {
         method: 'POST',
@@ -143,7 +160,8 @@ export class WhisperServerManager {
 
   private async ensureServerReady(
     modelPath: string,
-    whisperComputeType: WhisperComputeType
+    whisperComputeType: WhisperComputeType,
+    language: string
   ): Promise<void> {
     const resolvedBinary = this.resolveWhisperServerBinaryForCompute(whisperComputeType)
 
@@ -152,7 +170,8 @@ export class WhisperServerManager {
       this.port &&
       this.activeModelPath === modelPath &&
       this.activeBinaryPath === resolvedBinary.path &&
-      this.activeComputeType === resolvedBinary.effectiveComputeType
+      this.activeComputeType === resolvedBinary.effectiveComputeType &&
+      this.activeLanguage === language
     ) return
 
     if (this.startingPromise) {
@@ -162,11 +181,12 @@ export class WhisperServerManager {
         this.port &&
         this.activeModelPath === modelPath &&
         this.activeBinaryPath === resolvedBinary.path &&
-        this.activeComputeType === resolvedBinary.effectiveComputeType
+        this.activeComputeType === resolvedBinary.effectiveComputeType &&
+        this.activeLanguage === language
       ) return
     }
 
-    this.startingPromise = this.startServer(modelPath, resolvedBinary)
+    this.startingPromise = this.startServer(modelPath, resolvedBinary, language)
     try {
       await this.startingPromise
     } finally {
@@ -174,7 +194,7 @@ export class WhisperServerManager {
     }
   }
 
-  private async startServer(modelPath: string, resolvedBinary: ResolvedWhisperBinary): Promise<void> {
+  private async startServer(modelPath: string, resolvedBinary: ResolvedWhisperBinary, language: string): Promise<void> {
     await this.stopServer('restart')
 
     const binaryPath = resolvedBinary.path
@@ -185,7 +205,7 @@ export class WhisperServerManager {
     // uses the CLI (`main` binary) path for proper segment-level timestamps.
     const args = [
       '-m', modelPath,
-      '-l', 'zh',
+      '-l', language,
       '-nt',
       '--host', WHISPER_SERVER_HOST,
       '--port', String(port)
@@ -211,6 +231,7 @@ export class WhisperServerManager {
         this.activeModelPath = null
         this.activeBinaryPath = null
         this.activeComputeType = null
+        this.activeLanguage = null
         if (this.idleTimer) {
           clearTimeout(this.idleTimer)
           this.idleTimer = null
@@ -223,6 +244,7 @@ export class WhisperServerManager {
     this.activeModelPath = modelPath
     this.activeBinaryPath = resolvedBinary.path
     this.activeComputeType = resolvedBinary.effectiveComputeType
+    this.activeLanguage = language
 
     try {
       await this.waitUntilReady(port)
@@ -231,7 +253,7 @@ export class WhisperServerManager {
       if (resolvedBinary.effectiveComputeType === 'cuda') {
         const fallbackBinary = this.resolveWhisperServerBinaryForCompute('cpu')
         if (fallbackBinary.path !== resolvedBinary.path || fallbackBinary.effectiveComputeType !== resolvedBinary.effectiveComputeType) {
-          await this.startServer(modelPath, fallbackBinary)
+          await this.startServer(modelPath, fallbackBinary, language)
           return
         }
       }
@@ -253,6 +275,7 @@ export class WhisperServerManager {
     this.activeModelPath = null
     this.activeBinaryPath = null
     this.activeComputeType = null
+    this.activeLanguage = null
 
     if (!serverProcess || serverProcess.killed) return
 

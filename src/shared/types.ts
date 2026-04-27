@@ -79,6 +79,8 @@ export interface StageTiming {
   totalMs: number
 }
 
+export type TranscriptionKind = 'push-to-talk' | 'live'
+
 export interface TranscriptionRecord {
   id: string // UUID
   rawText: string
@@ -89,6 +91,71 @@ export interface TranscriptionRecord {
   whisperModel: string
   llmModel?: string | null
   timing?: StageTiming
+  /**
+   * Origin of the recording. Undefined on records created before this field
+   * was added — treat as 'push-to-talk'.
+   */
+  kind?: TranscriptionKind
+}
+
+// --- Live transcription (continuous mic streaming → near-real-time text) ---
+
+export interface LiveTranscriptSegment {
+  /** Stable id assigned when the segment is first emitted. */
+  id: string
+  /** Seconds since session start when this window's audio began. */
+  startSec: number
+  /** Seconds since session start when this window's audio ended. */
+  endSec: number
+  text: string
+}
+
+export interface LiveTranscriptUpdate {
+  segments: LiveTranscriptSegment[]
+  durationSec: number
+  isFinal: boolean
+  /** Final-only: corrected text after the optional end-of-session LLM pass. */
+  correctedText?: string
+  /**
+   * Final-only: did Gemma actually run? May be false even when the user
+   * picked "Gemma 修正後存" if the language gate decided LLM was a bad fit
+   * (e.g. live mode set to 'auto' but the captured audio was English).
+   */
+  llmApplied?: boolean
+  /** Final-only: did the user ask for LLM correction at stop time? */
+  llmRequested?: boolean
+  /** Final-only: history record id (if persisted). */
+  recordId?: string
+}
+
+export type LiveTranscribeStatus =
+  | 'idle'
+  | 'preparing'
+  | 'recording'
+  | 'finalizing'
+  | 'error'
+
+/**
+ * Language hint for live-mode whisper.
+ *   - 'auto': let whisper-cpp auto-detect each window
+ *   - 'zh' / 'en': force a specific language (avoids the "speaks English →
+ *     gets Chinese hallucinations" failure mode of locking server to zh)
+ *
+ * Push-to-talk and file transcription continue to use whatever language the
+ * server was configured with; this option is live-mode-only by design.
+ */
+export type LiveTranscribeLanguage = 'auto' | 'zh' | 'en'
+
+export interface LiveTranscribeStartOptions {
+  /** Window length in seconds (also the cadence at which text appears). */
+  windowSeconds?: number
+  /** Source-language hint passed to whisper. Defaults to 'auto'. */
+  language?: LiveTranscribeLanguage
+}
+
+export interface LiveTranscribeStopOptions {
+  /** Run Gemma over the full transcript before saving to history. */
+  runLLM: boolean
 }
 
 // --- File transcription (upload audio/video → long transcript) ---
@@ -334,6 +401,14 @@ export const IPC = {
   CANCEL_RECORDING: 'recording:cancel',
   RECORDING_STATUS: 'recording:status',
   AUDIO_LEVEL: 'recording:audio-level',
+
+  // Live transcription (continuous mic → near-real-time text)
+  START_LIVE_TRANSCRIBE: 'live:start',
+  STOP_LIVE_TRANSCRIBE: 'live:stop',
+  CANCEL_LIVE_TRANSCRIBE: 'live:cancel',
+  LIVE_TRANSCRIBE_STATUS: 'live:status',
+  LIVE_TRANSCRIPT_UPDATE: 'live:transcript-update',
+  LIVE_TRANSCRIBE_ERROR: 'live:error',
 
   // Transcription events (main → renderer)
   TRANSCRIPTION_STARTED: 'transcription:started',

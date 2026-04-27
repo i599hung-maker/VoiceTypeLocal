@@ -20,7 +20,7 @@ export default function FileTranscribe() {
 
   const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([])
   const [enhanceDenoise, setEnhanceDenoise] = useState(true)
-  const [enhanceStrength, setEnhanceStrength] = useState<EnhanceStrength>('strong')
+  const [enhanceStrength, setEnhanceStrength] = useState<EnhanceStrength>('subtle')
   const [enhanceLoudnorm, setEnhanceLoudnorm] = useState(true)
   const [useLLMCorrection, setUseLLMCorrection] = useState(false)
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
@@ -470,7 +470,7 @@ function IdlePanel(props: {
                   disabled={!props.enhanceDenoise}
                   onClick={() => props.onEnhanceStrength(s)}
                 >
-                  {s === 'subtle' ? '微 10' : s === 'weak' ? '弱 25' : s === 'medium' ? '中 60' : '強 100'}
+                  {s === 'subtle' ? '10' : s === 'weak' ? '25' : s === 'medium' ? '60' : '100'}
                 </ToggleButton>
               ))}
             </div>
@@ -537,7 +537,6 @@ function QueuePanel(props: {
   const { items, progress } = props
   const pendingCount = items.filter(q => q.status === 'pending').length
   const activeItem = items.find(q => q.status === 'active')
-  const doneCount = items.filter(q => q.status === 'done').length
 
   const statusIcon = (status: QueuedFileItem['status']) => {
     switch (status) {
@@ -575,10 +574,11 @@ function QueuePanel(props: {
         <div className="flex items-center gap-2">
           <span className="material-symbols-outlined text-lg text-primary">queue_music</span>
           <h3 className="text-lg font-bold text-slate-900">轉錄佇列</h3>
-          <span className="text-xs text-slate-500 ml-1">
-            {doneCount}/{items.length} 完成
-            {pendingCount > 0 && ` · ${pendingCount} 等待中`}
-          </span>
+          {pendingCount > 0 && (
+            <span className="text-xs text-slate-500 ml-1">
+              {pendingCount} 等待中
+            </span>
+          )}
         </div>
         <button
           onClick={props.onClear}
@@ -609,12 +609,12 @@ function QueuePanel(props: {
       )}
 
       <ul className="space-y-1.5">
-        {items.map(item => (
+        {items.filter(item => item.status !== 'active').map(item => (
           <li
             key={item.queueId}
-            className={`flex items-center gap-3 rounded-lg px-3 py-2 transition-colors ${
-              item.status === 'active' ? 'bg-blue-50/50' : 'bg-slate-50'
-            } ${item.status === 'done' ? 'cursor-pointer hover:bg-slate-100' : ''}`}
+            className={`flex items-center gap-3 rounded-lg px-3 py-2 transition-colors bg-slate-50 ${
+              item.status === 'done' ? 'cursor-pointer hover:bg-slate-100' : ''
+            }`}
             onClick={() => {
               if (item.status === 'done' && item.jobId) {
                 const record = props.records.find(r => r.id === item.jobId)
@@ -622,9 +622,7 @@ function QueuePanel(props: {
               }
             }}
           >
-            <span className={`material-symbols-outlined text-lg shrink-0 ${statusColor(item.status)} ${
-              item.status === 'active' ? 'animate-spin' : ''
-            }`}>
+            <span className={`material-symbols-outlined text-lg shrink-0 ${statusColor(item.status)}`}>
               {statusIcon(item.status)}
             </span>
             <div className="min-w-0 flex-1">
@@ -1109,5 +1107,5 @@ function formatBytes(n: number): string {
 }
 
 function strengthLabel(s: EnhanceStrength): string {
-  return s === 'subtle' ? '微' : s === 'weak' ? '弱' : s === 'medium' ? '中' : '強'
+  return s === 'subtle' ? '10' : s === 'weak' ? '25' : s === 'medium' ? '60' : '100'
 }

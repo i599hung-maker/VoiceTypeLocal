@@ -7,6 +7,7 @@ import type {
   FileTranscribeProgress,
   FileTranscribeQueueStatus,
   FileTranscribeStartResult,
+  FileTranscribeOutputFormat,
   FileTranscriptionRecord,
   LiveTranscribeStartOptions,
   LiveTranscribeStatus,
@@ -113,9 +114,10 @@ const api = {
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_CLEAR),
   exportFileTranscription: (
     record: FileTranscriptionRecord,
-    format: 'txt' | 'srt' | 'md'
+    format: 'txt' | 'srt' | 'md',
+    mode: FileTranscribeOutputFormat
   ): Promise<{ path: string } | null> =>
-    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT, record, format),
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT, record, format, mode),
   onFileTranscribeProgress: (callback: (progress: FileTranscribeProgress) => void) => {
     const listener = (_event: unknown, progress: FileTranscribeProgress) => callback(progress)
     ipcRenderer.on(IPC.FILE_TRANSCRIBE_PROGRESS, listener)

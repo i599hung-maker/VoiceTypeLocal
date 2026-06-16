@@ -9,6 +9,7 @@ import type {
   FileTranscribeOptions,
   FileTranscribePickResult,
   FileTranscribeQueueStatus,
+  FileTranscribeOutputFormat,
   FileTranscriptionRecord,
   LiveTranscribeLanguage,
   LiveTranscribeStartOptions,
@@ -22,6 +23,7 @@ import type {
   WhisperModelStatus,
   StageTiming
 } from '../shared/types'
+import { renderTranscriptText, renderTranscriptMarkdown } from '../shared/transcript-render'
 import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
@@ -723,7 +725,8 @@ export function registerIpcHandlers(
     async (
       _event,
       record: FileTranscriptionRecord,
-      format: 'txt' | 'srt' | 'md'
+      format: 'txt' | 'srt' | 'md',
+      mode: FileTranscribeOutputFormat
     ): Promise<{ path: string } | null> => {
       const win = getMainWindow()
       const defaultName = buildExportFileName(record.sourceFileName, format)
@@ -733,7 +736,7 @@ export function registerIpcHandlers(
         filters: [{ name: format.toUpperCase(), extensions: [format] }]
       })
       if (result.canceled || !result.filePath) return null
-      const content = renderExportContent(record, format)
+      const content = renderExportContent(record, format, mode)
       await writeFile(result.filePath, content, 'utf8')
       return { path: result.filePath }
     }
@@ -900,23 +903,14 @@ function buildExportFileName(sourceFileName: string, format: 'txt' | 'srt' | 'md
   return `${stem}.${format}`
 }
 
-function renderExportContent(record: FileTranscriptionRecord, format: 'txt' | 'srt' | 'md'): string {
+function renderExportContent(
+  record: FileTranscriptionRecord,
+  format: 'txt' | 'srt' | 'md',
+  mode: FileTranscribeOutputFormat
+): string {
   if (format === 'srt') return renderSrt(record)
-  if (format === 'md') return renderMarkdown(record)
-  return renderPlainText(record)
-}
-
-function renderPlainText(record: FileTranscriptionRecord): string {
-  return record.paragraphs.map(p => p.text).join('\n\n').trim() + '\n'
-}
-
-function renderMarkdown(record: FileTranscriptionRecord): string {
-  const header = `# ${record.sourceFileName}\n\n`
-  const meta = `> ${formatClock(record.durationSeconds * 1000)}　·　${new Date(record.createdAt).toLocaleString('zh-TW')}\n\n`
-  const body = record.paragraphs
-    .map(p => `**[${formatClock(p.startMs)}]**\n\n${p.text}`)
-    .join('\n\n')
-  return header + meta + body + '\n'
+  if (format === 'md') return renderTranscriptMarkdown(record, mode)
+  return renderTranscriptText(record, mode) + '\n'
 }
 
 function renderSrt(record: FileTranscriptionRecord): string {
@@ -924,14 +918,6 @@ function renderSrt(record: FileTranscriptionRecord): string {
   return segments
     .map((seg, i) => `${i + 1}\n${formatSrtTime(seg.startMs)} --> ${formatSrtTime(seg.endMs)}\n${seg.text}\n`)
     .join('\n')
-}
-
-function formatClock(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000))
-  const h = Math.floor(totalSec / 3600)
-  const m = Math.floor((totalSec % 3600) / 60)
-  const s = totalSec % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
 function formatSrtTime(ms: number): string {

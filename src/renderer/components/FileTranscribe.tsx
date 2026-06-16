@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types'
 import { useFileTranscribeProgress, useFileTranscribeQueue, useFileTranscriptions } from '../hooks/useIPC'
 import { useToast } from './Toast'
+import { renderTranscriptText, formatClock } from '../../shared/transcript-render'
 
 type SelectedFile = { path: string; fileName: string; sizeBytes: number }
 type ViewMode = 'segment' | 'timestamped' | 'paragraph'
@@ -749,15 +750,12 @@ function ResultView(props: {
   const effectiveMode = props.viewMode
 
   const exportAs = async (format: 'txt' | 'srt' | 'md') => {
-    const result = await window.api.exportFileTranscription(record, format)
+    const result = await window.api.exportFileTranscription(record, format, effectiveMode)
     if (result) toast(`已匯出：${result.path}`, 'success')
   }
 
   const copyAll = async () => {
-    const text = effectiveMode === 'segment'
-      ? record.segments.map(s => s.text).join('\n')
-      : record.paragraphs.map(p => p.text).join('\n\n')
-    await navigator.clipboard.writeText(text)
+    await navigator.clipboard.writeText(renderTranscriptText(record, effectiveMode))
     toast('已複製全文', 'success')
   }
 
@@ -1081,14 +1079,6 @@ function translateStage(stage: FileTranscribeProgress['stage'] | undefined): str
     case 'cancelled': return '已取消'
     default: return '處理中'
   }
-}
-
-function formatClock(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000))
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
 function formatEta(ms: number): string {

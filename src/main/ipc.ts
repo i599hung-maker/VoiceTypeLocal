@@ -1,7 +1,7 @@
 import { ipcMain, BrowserWindow, app, dialog, shell, systemPreferences } from 'electron'
 import { writeFile } from 'fs/promises'
 import { statSync } from 'fs'
-import { basename, extname } from 'path'
+import { basename, extname, join } from 'path'
 import { IPC, LOCAL_LLM_MODEL_ID } from '../shared/types'
 import type {
   DictionaryEntry,
@@ -24,6 +24,7 @@ import type {
   StageTiming
 } from '../shared/types'
 import { renderTranscriptText, renderTranscriptMarkdown } from '../shared/transcript-render'
+import { dedupeFileNames } from './export-filenames'
 import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
@@ -739,6 +740,38 @@ export function registerIpcHandlers(
       const content = renderExportContent(record, format, mode)
       await writeFile(result.filePath, content, 'utf8')
       return { path: result.filePath }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_EXPORT_BATCH,
+    async (
+      _event,
+      records: FileTranscriptionRecord[],
+      format: 'txt' | 'srt' | 'md',
+      mode: FileTranscribeOutputFormat
+    ): Promise<{ dir: string; total: number; written: number; failed: number } | null> => {
+      if (records.length === 0) return null
+      const win = getMainWindow()
+      const result = await dialog.showOpenDialog(win ?? undefined as unknown as BrowserWindow, {
+        title: '選擇匯出資料夾',
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (result.canceled || result.filePaths.length === 0) return null
+      const dir = result.filePaths[0]
+      const names = dedupeFileNames(records.map(r => buildExportFileName(r.sourceFileName, format)))
+      let written = 0
+      let failed = 0
+      for (let i = 0; i < records.length; i++) {
+        try {
+          const content = renderExportContent(records[i], format, mode)
+          await writeFile(join(dir, names[i]), content, 'utf8')
+          written++
+        } catch {
+          failed++
+        }
+      }
+      return { dir, total: records.length, written, failed }
     }
   )
 

@@ -450,6 +450,7 @@ export const IPC = {
   FILE_TRANSCRIBE_DELETE: 'file-transcribe:delete',
   FILE_TRANSCRIBE_CLEAR: 'file-transcribe:clear',
   FILE_TRANSCRIBE_EXPORT: 'file-transcribe:export',
+  FILE_TRANSCRIBE_EXPORT_BATCH: 'file-transcribe:export-batch',
   // Multi-file queue
   FILE_TRANSCRIBE_ENQUEUE_MULTI: 'file-transcribe:enqueue-multi',
   FILE_TRANSCRIBE_QUEUE_STATUS: 'file-transcribe:queue-status',

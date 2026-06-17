@@ -118,6 +118,12 @@ const api = {
     mode: FileTranscribeOutputFormat
   ): Promise<{ path: string } | null> =>
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT, record, format, mode),
+  exportFileTranscriptionsBatch: (
+    records: FileTranscriptionRecord[],
+    format: 'txt' | 'srt' | 'md',
+    mode: FileTranscribeOutputFormat
+  ): Promise<{ dir: string; total: number; written: number; failed: number } | null> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT_BATCH, records, format, mode),
   onFileTranscribeProgress: (callback: (progress: FileTranscribeProgress) => void) => {
     const listener = (_event: unknown, progress: FileTranscribeProgress) => callback(progress)
     ipcRenderer.on(IPC.FILE_TRANSCRIBE_PROGRESS, listener)

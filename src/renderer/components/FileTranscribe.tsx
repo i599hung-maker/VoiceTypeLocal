@@ -286,21 +286,147 @@ export default function FileTranscribe() {
         />
       )}
 
-      <section className="mt-12">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-bold text-slate-900">過往轉錄</h3>
-          <span className="text-xs text-slate-500">共 {records.length} 筆</span>
-        </div>
-        {records.length === 0 ? (
-          <p className="text-sm text-slate-400 py-6 text-center">尚未有紀錄</p>
+      <RecordList
+        records={records}
+        onOpen={openRecord}
+        onPlay={playAudio}
+        onRemove={remove}
+        playingId={playingId}
+      />
+    </div>
+  )
+}
+
+function RecordList(props: {
+  records: FileTranscriptionRecord[]
+  onOpen: (r: FileTranscriptionRecord) => void
+  onPlay: (r: FileTranscriptionRecord) => void
+  onRemove: (id: string) => void
+  playingId: string | null
+}) {
+  const { records } = props
+  const { toast } = useToast()
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [batchMode, setBatchMode] = useState<ViewMode>('timestamped')
+  const [batchFormat, setBatchFormat] = useState<'txt' | 'srt' | 'md'>('txt')
+  const [exporting, setExporting] = useState(false)
+
+  const exitSelect = () => {
+    setSelectMode(false)
+    setSelectedIds(new Set())
+  }
+
+  const toggleId = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const allSelected = records.length > 0 && selectedIds.size === records.length
+  const toggleAll = () => {
+    setSelectedIds(allSelected ? new Set() : new Set(records.map(r => r.id)))
+  }
+
+  const runBatchExport = async () => {
+    const selected = records.filter(r => selectedIds.has(r.id))
+    if (selected.length === 0) return
+    setExporting(true)
+    try {
+      const result = await window.api.exportFileTranscriptionsBatch(selected, batchFormat, batchMode)
+      if (!result) return
+      if (result.failed > 0) {
+        toast(`已匯出 ${result.written} 個、${result.failed} 個失敗`, 'error')
+      } else {
+        toast(`已匯出 ${result.written} 個檔到 ${result.dir}`, 'success')
+        exitSelect()
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return (
+    <section className="mt-12">
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-lg font-bold text-slate-900">過往轉錄</h3>
+        {selectMode ? (
+          <div className="flex items-center gap-3 text-xs">
+            <button onClick={toggleAll} className="font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
+              {allSelected ? '全不選' : '全選'}
+            </button>
+            <span className="text-slate-500">已選 {selectedIds.size} 筆</span>
+            <button onClick={exitSelect} className="font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
+              取消
+            </button>
+          </div>
         ) : (
-          <ul className="space-y-2">
-            {records.map(r => (
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-500">共 {records.length} 筆</span>
+            {records.length > 0 && (
+              <button
+                onClick={() => setSelectMode(true)}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                選取
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {selectMode && (
+        <div className="sticky top-0 z-30 -mx-8 px-8 py-3 mb-4 bg-background-main border-b border-slate-200 flex flex-wrap items-center gap-2">
+          <div className="inline-flex bg-slate-100 rounded-lg p-0.5">
+            <ToggleButton active={batchMode === 'segment'} onClick={() => setBatchMode('segment')}>逐句</ToggleButton>
+            <ToggleButton active={batchMode === 'timestamped'} onClick={() => setBatchMode('timestamped')}>段落</ToggleButton>
+            <ToggleButton active={batchMode === 'paragraph'} onClick={() => setBatchMode('paragraph')}>純文字</ToggleButton>
+          </div>
+          <div className="inline-flex bg-slate-100 rounded-lg p-0.5">
+            <ToggleButton active={batchFormat === 'txt'} onClick={() => setBatchFormat('txt')}>.txt</ToggleButton>
+            <ToggleButton active={batchFormat === 'srt'} onClick={() => setBatchFormat('srt')}>.srt</ToggleButton>
+            <ToggleButton active={batchFormat === 'md'} onClick={() => setBatchFormat('md')}>.md</ToggleButton>
+          </div>
+          <div className="flex-1" />
+          <button
+            onClick={() => void runBatchExport()}
+            disabled={selectedIds.size === 0 || exporting}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span className="material-symbols-outlined text-base">download</span>
+            批次匯出 ({selectedIds.size})
+          </button>
+        </div>
+      )}
+
+      {records.length === 0 ? (
+        <p className="text-sm text-slate-400 py-6 text-center">尚未有紀錄</p>
+      ) : (
+        <ul className="space-y-2">
+          {records.map(r => {
+            const checked = selectedIds.has(r.id)
+            return (
               <li
                 key={r.id}
-                className="group flex items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl px-4 py-3 hover:border-slate-300 transition-colors cursor-pointer"
-                onClick={() => openRecord(r)}
+                className={`group flex items-center gap-4 bg-white border rounded-xl px-4 py-3 transition-colors cursor-pointer ${
+                  selectMode && checked ? 'border-zinc-400 bg-zinc-50' : 'border-slate-200 hover:border-slate-300'
+                }`}
+                onClick={() => (selectMode ? toggleId(r.id) : props.onOpen(r))}
               >
+                {selectMode && (
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleId(r.id)}
+                    onClick={e => e.stopPropagation()}
+                    className="w-4 h-4 accent-zinc-900 cursor-pointer shrink-0"
+                  />
+                )}
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold text-slate-800 truncate">{r.sourceFileName}</p>
                   <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5">
@@ -309,7 +435,6 @@ export default function FileTranscribe() {
                       {formatClock(r.durationSeconds * 1000)}
                     </span>
                     <span>·</span>
-                    {/* Stop propagation so hovering/clicking the badge doesn't trigger row open */}
                     <span onClick={e => e.stopPropagation()}>
                       <TimingBadge timing={r.timing} />
                     </span>
@@ -335,36 +460,38 @@ export default function FileTranscribe() {
                     <span>{new Date(r.createdAt).toLocaleString('zh-TW')}</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  {r.audioFileName && (
+                {!selectMode && (
+                  <div className="flex items-center gap-1">
+                    {r.audioFileName && (
+                      <button
+                        onClick={e => { e.stopPropagation(); void props.onPlay(r) }}
+                        className={`p-2 rounded-lg transition-all cursor-pointer ${
+                          props.playingId === r.id
+                            ? 'text-zinc-900 bg-zinc-100'
+                            : 'text-slate-400 hover:text-zinc-900 hover:bg-zinc-50'
+                        }`}
+                        title={props.playingId === r.id ? '停止播放' : '播放音訊'}
+                      >
+                        <span className="material-symbols-outlined text-lg">
+                          {props.playingId === r.id ? 'stop' : 'play_arrow'}
+                        </span>
+                      </button>
+                    )}
                     <button
-                      onClick={e => { e.stopPropagation(); void playAudio(r) }}
-                      className={`p-2 rounded-lg transition-all cursor-pointer ${
-                        playingId === r.id
-                          ? 'text-zinc-900 bg-zinc-100'
-                          : 'text-slate-400 hover:text-zinc-900 hover:bg-zinc-50'
-                      }`}
-                      title={playingId === r.id ? '停止播放' : '播放音訊'}
+                      className="opacity-0 group-hover:opacity-100 p-2 text-slate-400 hover:text-red-500 transition-all cursor-pointer"
+                      onClick={e => { e.stopPropagation(); void props.onRemove(r.id) }}
+                      title="刪除"
                     >
-                      <span className="material-symbols-outlined text-lg">
-                        {playingId === r.id ? 'stop' : 'play_arrow'}
-                      </span>
+                      <span className="material-symbols-outlined text-lg">delete</span>
                     </button>
-                  )}
-                  <button
-                    className="opacity-0 group-hover:opacity-100 p-2 text-slate-400 hover:text-red-500 transition-all cursor-pointer"
-                    onClick={e => { e.stopPropagation(); void remove(r.id) }}
-                    title="刪除"
-                  >
-                    <span className="material-symbols-outlined text-lg">delete</span>
-                  </button>
-                </div>
+                  </div>
+                )}
               </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </div>
+            )
+          })}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -785,6 +912,7 @@ function ResultView(props: {
 
   return (
     <div className="flex-1 max-w-5xl mx-auto w-full px-8 py-10">
+      <div className="sticky top-0 z-30 -mx-8 px-8 pt-3 pb-3 bg-background-main border-b border-slate-200">
       <button
         onClick={props.onBack}
         className="flex items-center gap-1 text-sm text-slate-500 hover:text-slate-900 mb-4 cursor-pointer"
@@ -914,6 +1042,7 @@ function ResultView(props: {
           onStop={() => props.onPlayAudio(record)}
         />
       )}
+      </div>
 
       <article className="space-y-1 bg-white border border-slate-200 rounded-2xl p-6">
         {effectiveMode === 'segment' ? (
@@ -979,7 +1108,7 @@ function AudioPlayerBar(props: {
   const { currentMs, durationMs, paused } = props
   const max = Math.max(1, durationMs)
   return (
-    <div className="sticky top-3 z-20 mb-5 bg-white border border-slate-200 rounded-2xl shadow-md px-4 py-3">
+    <div className="mb-3 bg-white border border-slate-200 rounded-2xl shadow-md px-4 py-3">
       <div className="flex items-center gap-3">
         <button
           onClick={props.onTogglePlayPause}

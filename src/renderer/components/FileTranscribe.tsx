@@ -306,16 +306,12 @@ function RecordList(props: {
 }) {
   const { records } = props
   const { toast } = useToast()
-  const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [batchMode, setBatchMode] = useState<ViewMode>('timestamped')
   const [batchFormat, setBatchFormat] = useState<'txt' | 'srt' | 'md'>('txt')
   const [exporting, setExporting] = useState(false)
 
-  const exitSelect = () => {
-    setSelectMode(false)
-    setSelectedIds(new Set())
-  }
+  const clearSelection = () => setSelectedIds(new Set())
 
   const toggleId = (id: string) => {
     setSelectedIds(prev => {
@@ -342,7 +338,7 @@ function RecordList(props: {
         toast(`已匯出 ${result.written} 個、${result.failed} 個失敗`, 'error')
       } else {
         toast(`已匯出 ${result.written} 個檔到 ${result.dir}`, 'success')
-        exitSelect()
+        clearSelection()
       }
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'error')
@@ -355,32 +351,18 @@ function RecordList(props: {
     <section className="mt-12">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-lg font-bold text-slate-900">過往轉錄</h3>
-        {selectMode ? (
-          <div className="flex items-center gap-3 text-xs">
+        <div className="flex items-center gap-3 text-xs">
+          <span className="text-slate-500">共 {records.length} 筆</span>
+          {records.length > 0 && (
             <button onClick={toggleAll} className="font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
               {allSelected ? '全不選' : '全選'}
             </button>
-            <span className="text-slate-500">已選 {selectedIds.size} 筆</span>
-            <button onClick={exitSelect} className="font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
-              取消
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-slate-500">共 {records.length} 筆</span>
-            {records.length > 0 && (
-              <button
-                onClick={() => setSelectMode(true)}
-                className="text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
-              >
-                選取
-              </button>
-            )}
-          </div>
-        )}
+          )}
+          {selectedIds.size > 0 && <span className="text-slate-500">已選 {selectedIds.size} 筆</span>}
+        </div>
       </div>
 
-      {selectMode && (
+      {records.length > 0 && (
         <div className="sticky top-0 z-30 -mx-8 px-8 py-3 mb-4 bg-background-main border-b border-slate-200 flex flex-wrap items-center gap-2">
           <div className="inline-flex bg-slate-100 rounded-lg p-0.5">
             <ToggleButton active={batchMode === 'segment'} onClick={() => setBatchMode('segment')}>逐句</ToggleButton>
@@ -413,12 +395,16 @@ function RecordList(props: {
             return (
               <li
                 key={r.id}
-                className={`group flex items-center gap-4 bg-white border rounded-xl px-4 py-3 transition-colors cursor-pointer ${
-                  selectMode && checked ? 'border-zinc-400 bg-zinc-50' : 'border-slate-200 hover:border-slate-300'
+                className={`group flex items-stretch overflow-hidden bg-white border rounded-xl transition-colors ${
+                  checked ? 'border-zinc-400 bg-zinc-50' : 'border-slate-200 hover:border-slate-300'
                 }`}
-                onClick={() => (selectMode ? toggleId(r.id) : props.onOpen(r))}
               >
-                {selectMode && (
+                {/* Left zone: checkbox toggles selection (independent click target) */}
+                <div
+                  onClick={() => toggleId(r.id)}
+                  className="flex items-center px-4 cursor-pointer hover:bg-slate-50"
+                  title={checked ? '取消選取' : '選取'}
+                >
                   <input
                     type="checkbox"
                     checked={checked}
@@ -426,41 +412,50 @@ function RecordList(props: {
                     onClick={e => e.stopPropagation()}
                     className="w-4 h-4 accent-zinc-900 cursor-pointer shrink-0"
                   />
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-slate-800 truncate">{r.sourceFileName}</p>
-                  <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5">
-                    <span className="inline-flex items-center gap-0.5">
-                      <span className="material-symbols-outlined text-xs">timer</span>
-                      {formatClock(r.durationSeconds * 1000)}
-                    </span>
-                    <span>·</span>
-                    <span onClick={e => e.stopPropagation()}>
-                      <TimingBadge timing={r.timing} />
-                    </span>
-                    {r.enhance?.denoise && (
-                      <>
-                        <span>·</span>
-                        <span className="font-semibold">降噪 {strengthLabel(r.enhance.denoiseStrength)}</span>
-                      </>
-                    )}
-                    {r.enhance?.loudnorm && (
-                      <>
-                        <span>·</span>
-                        <span className="font-semibold">響度平衡</span>
-                      </>
-                    )}
-                    {r.llmCorrected && (
-                      <>
-                        <span>·</span>
-                        <span className="text-violet-500 font-semibold">LLM</span>
-                      </>
-                    )}
-                    <span>·</span>
-                    <span>{new Date(r.createdAt).toLocaleString('zh-TW')}</span>
-                  </div>
                 </div>
-                {!selectMode && (
+
+                {/* Divider */}
+                <div className="w-px self-stretch bg-slate-200" />
+
+                {/* Right zone: whole content opens the detail view */}
+                <div
+                  onClick={() => props.onOpen(r)}
+                  className="flex items-center gap-4 flex-1 min-w-0 px-4 py-3 cursor-pointer hover:bg-slate-50"
+                  title="點擊開啟"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-slate-800 truncate">{r.sourceFileName}</p>
+                    <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5">
+                      <span className="inline-flex items-center gap-0.5">
+                        <span className="material-symbols-outlined text-xs">timer</span>
+                        {formatClock(r.durationSeconds * 1000)}
+                      </span>
+                      <span>·</span>
+                      <span onClick={e => e.stopPropagation()}>
+                        <TimingBadge timing={r.timing} />
+                      </span>
+                      {r.enhance?.denoise && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold">降噪 {strengthLabel(r.enhance.denoiseStrength)}</span>
+                        </>
+                      )}
+                      {r.enhance?.loudnorm && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold">響度平衡</span>
+                        </>
+                      )}
+                      {r.llmCorrected && (
+                        <>
+                          <span>·</span>
+                          <span className="text-violet-500 font-semibold">LLM</span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>{new Date(r.createdAt).toLocaleString('zh-TW')}</span>
+                    </div>
+                  </div>
                   <div className="flex items-center gap-1">
                     {r.audioFileName && (
                       <button
@@ -485,7 +480,7 @@ function RecordList(props: {
                       <span className="material-symbols-outlined text-lg">delete</span>
                     </button>
                   </div>
-                )}
+                </div>
               </li>
             )
           })}

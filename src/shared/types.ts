@@ -4,6 +4,8 @@ export type WhisperModelName = 'base' | 'small' | 'medium' | 'large-v3-turbo'
 export type WhisperComputeType = 'cpu' | 'cuda'
 export type WhisperServerIdleTimeoutMinutes = 15 | 30 | 60 | 120 | 180
 
+export type AlignmentStatus = 'aligned' | 'partial' | 'fallback'
+
 export const LOCAL_LLM_MODEL_ID = 'gemma-4-E4B-it-Q8_0'
 export const LOCAL_LLM_MODEL_LABEL = 'Gemma 4 E4B (Q8_0)'
 
@@ -77,6 +79,8 @@ export interface StageTiming {
   totalMs: number
 }
 
+export type TranscriptionKind = 'push-to-talk' | 'live'
+
 export interface TranscriptionRecord {
   id: string // UUID
   rawText: string
@@ -87,6 +91,71 @@ export interface TranscriptionRecord {
   whisperModel: string
   llmModel?: string | null
   timing?: StageTiming
+  /**
+   * Origin of the recording. Undefined on records created before this field
+   * was added — treat as 'push-to-talk'.
+   */
+  kind?: TranscriptionKind
+}
+
+// --- Live transcription (continuous mic streaming → near-real-time text) ---
+
+export interface LiveTranscriptSegment {
+  /** Stable id assigned when the segment is first emitted. */
+  id: string
+  /** Seconds since session start when this window's audio began. */
+  startSec: number
+  /** Seconds since session start when this window's audio ended. */
+  endSec: number
+  text: string
+}
+
+export interface LiveTranscriptUpdate {
+  segments: LiveTranscriptSegment[]
+  durationSec: number
+  isFinal: boolean
+  /** Final-only: corrected text after the optional end-of-session LLM pass. */
+  correctedText?: string
+  /**
+   * Final-only: did Gemma actually run? May be false even when the user
+   * picked "Gemma 修正後存" if the language gate decided LLM was a bad fit
+   * (e.g. live mode set to 'auto' but the captured audio was English).
+   */
+  llmApplied?: boolean
+  /** Final-only: did the user ask for LLM correction at stop time? */
+  llmRequested?: boolean
+  /** Final-only: history record id (if persisted). */
+  recordId?: string
+}
+
+export type LiveTranscribeStatus =
+  | 'idle'
+  | 'preparing'
+  | 'recording'
+  | 'finalizing'
+  | 'error'
+
+/**
+ * Language hint for live-mode whisper.
+ *   - 'auto': let whisper-cpp auto-detect each window
+ *   - 'zh' / 'en': force a specific language (avoids the "speaks English →
+ *     gets Chinese hallucinations" failure mode of locking server to zh)
+ *
+ * Push-to-talk and file transcription continue to use whatever language the
+ * server was configured with; this option is live-mode-only by design.
+ */
+export type LiveTranscribeLanguage = 'auto' | 'zh' | 'en'
+
+export interface LiveTranscribeStartOptions {
+  /** Window length in seconds (also the cadence at which text appears). */
+  windowSeconds?: number
+  /** Source-language hint passed to whisper. Defaults to 'auto'. */
+  language?: LiveTranscribeLanguage
+}
+
+export interface LiveTranscribeStopOptions {
+  /** Run Gemma over the full transcript before saving to history. */
+  runLLM: boolean
 }
 
 // --- File transcription (upload audio/video → long transcript) ---
@@ -105,10 +174,26 @@ export interface TranscriptParagraph {
   text: string
 }
 
+/**
+ * Audio enhancement controls. Two pipeline stages can be toggled
+ * independently:
+ *   - DeepFilterNet denoise (with strength selector)
+ *   - ffmpeg loudnorm (binary on/off)
+ * Both off = raw decoded WAV goes straight to ASR.
+ */
+export type EnhanceStrength = 'subtle' | 'weak' | 'medium' | 'strong'
+
+export interface EnhanceOptions {
+  denoise: boolean
+  /** Ignored when denoise === false. */
+  denoiseStrength: EnhanceStrength
+  loudnorm: boolean
+}
+
 export interface FileTranscribeOptions {
   outputFormat: FileTranscribeOutputFormat
   useLLMCorrection: boolean
-  keepAudio: boolean
+  enhance: EnhanceOptions
 }
 
 export interface FileTranscriptionRecord {
@@ -123,19 +208,30 @@ export interface FileTranscriptionRecord {
   whisperModel: string
   llmCorrected: boolean
   llmModel: string | null
-  audioFileName: string | null // extracted 16kHz WAV, stored if keepAudio
+  audioFileName: string | null // extracted 16kHz WAV; null if save failed
   createdAt: string // ISO 8601
   timing: {
     decodeMs: number
+    enhanceMs: number | null
     asrMs: number
     llmMs: number | null
     totalMs: number
   }
+  alignmentStatus?: AlignmentStatus  // undefined for records created before this feature
+  /**
+   * Audio enhancement actually applied to this transcription. Undefined for:
+   *   - legacy records created before this field was added
+   *   - jobs where the user disabled both stages (no enhancement attempted)
+   *   - jobs where enhancement was attempted but soft-fell-back to the
+   *     original decoded WAV (i.e. enhanceMs is also null)
+   */
+  enhance?: EnhanceOptions
 }
 
 export type FileTranscribeStage =
   | 'preparing'
   | 'decoding'
+  | 'enhancing'
   | 'transcribing'
   | 'correcting'
   | 'finalizing'
@@ -176,6 +272,26 @@ export interface FileTranscribePickResult {
   sizeBytes: number
 }
 
+// --- Multi-file queue types ---
+
+export type QueuedFileStatus = 'pending' | 'active' | 'done' | 'error' | 'cancelled'
+
+export interface QueuedFileItem {
+  queueId: string    // UUID for queue management
+  path: string
+  fileName: string
+  sizeBytes: number
+  status: QueuedFileStatus
+  jobId?: string     // populated once the job starts
+  error?: string
+  addedAt: string    // ISO 8601
+}
+
+export interface FileTranscribeQueueStatus {
+  items: QueuedFileItem[]
+  isProcessing: boolean
+}
+
 export interface WhisperModelStatusItem {
   name: WhisperModelName
   downloaded: boolean
@@ -208,6 +324,14 @@ export interface LocalLLMStatus {
   bytesDownloaded?: number
   bytesTotal?: number
   modelPath: string
+  error?: string
+}
+
+export interface AlignmentModelStatus {
+  state: 'not-downloaded' | 'downloading' | 'ready' | 'error'
+  progress?: number       // 0-100, only when downloading
+  bytesDownloaded?: number
+  totalBytes?: number
   error?: string
 }
 
@@ -278,6 +402,14 @@ export const IPC = {
   RECORDING_STATUS: 'recording:status',
   AUDIO_LEVEL: 'recording:audio-level',
 
+  // Live transcription (continuous mic → near-real-time text)
+  START_LIVE_TRANSCRIBE: 'live:start',
+  STOP_LIVE_TRANSCRIBE: 'live:stop',
+  CANCEL_LIVE_TRANSCRIBE: 'live:cancel',
+  LIVE_TRANSCRIBE_STATUS: 'live:status',
+  LIVE_TRANSCRIPT_UPDATE: 'live:transcript-update',
+  LIVE_TRANSCRIBE_ERROR: 'live:error',
+
   // Transcription events (main → renderer)
   TRANSCRIPTION_STARTED: 'transcription:started',
   TRANSCRIPTION_RESULT: 'transcription:result',
@@ -297,18 +429,35 @@ export const IPC = {
   LOCAL_LLM_PROGRESS: 'local-llm:progress',
   COMPUTE_DIAGNOSTICS: 'compute:diagnostics',
 
+  // Alignment model
+  ALIGNMENT_MODEL_STATUS: 'alignment-model:status',
+  ALIGNMENT_MODEL_DOWNLOAD: 'alignment-model:download',
+  ALIGNMENT_MODEL_CANCEL_DOWNLOAD: 'alignment-model:cancel-download',
+  ALIGNMENT_MODEL_DELETE: 'alignment-model:delete',
+  ALIGNMENT_MODEL_PROGRESS: 'alignment-model:progress',
+
   // File transcription (upload audio/video)
   FILE_TRANSCRIBE_PICK: 'file-transcribe:pick',
+  FILE_TRANSCRIBE_PICK_MULTI: 'file-transcribe:pick-multi',
   FILE_TRANSCRIBE_START: 'file-transcribe:start',
   FILE_TRANSCRIBE_CANCEL: 'file-transcribe:cancel',
   FILE_TRANSCRIBE_ACTIVE: 'file-transcribe:active',
   FILE_TRANSCRIBE_PROGRESS: 'file-transcribe:progress',
   FILE_TRANSCRIBE_APPLY_LLM: 'file-transcribe:apply-llm',
+  FILE_TRANSCRIBE_GET_AUDIO: 'file-transcribe:get-audio',
   FILE_TRANSCRIBE_LIST: 'file-transcribe:list',
   FILE_TRANSCRIBE_GET: 'file-transcribe:get',
   FILE_TRANSCRIBE_DELETE: 'file-transcribe:delete',
   FILE_TRANSCRIBE_CLEAR: 'file-transcribe:clear',
   FILE_TRANSCRIBE_EXPORT: 'file-transcribe:export',
+  FILE_TRANSCRIBE_EXPORT_BATCH: 'file-transcribe:export-batch',
+  // Multi-file queue
+  FILE_TRANSCRIBE_ENQUEUE_MULTI: 'file-transcribe:enqueue-multi',
+  FILE_TRANSCRIBE_QUEUE_STATUS: 'file-transcribe:queue-status',
+  FILE_TRANSCRIBE_QUEUE_REMOVE: 'file-transcribe:queue-remove',
+  FILE_TRANSCRIBE_QUEUE_CLEAR: 'file-transcribe:queue-clear',
+  FILE_TRANSCRIBE_QUEUE_REORDER: 'file-transcribe:queue-reorder',
+  FILE_TRANSCRIBE_QUEUE_CHANGED: 'file-transcribe:queue-changed',
 
   // App
   GET_APP_INFO: 'app:info',

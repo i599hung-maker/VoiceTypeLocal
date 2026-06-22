@@ -1,4 +1,10 @@
-export type Page = 'dashboard' | 'file-transcribe' | 'history' | 'dictionary' | 'settings'
+export type Page =
+  | 'dashboard'
+  | 'live-transcribe'
+  | 'file-transcribe'
+  | 'history'
+  | 'dictionary'
+  | 'settings'
 
 interface SidebarProps {
   current: Page
@@ -7,7 +13,8 @@ interface SidebarProps {
 
 const navItems: { id: Page; label: string; icon: string }[] = [
   { id: 'dashboard', label: '控制台', icon: 'dashboard' },
-  { id: 'file-transcribe', label: '檔案轉錄', icon: 'upload_file' },
+  { id: 'live-transcribe', label: '即時逐字稿', icon: 'graphic_eq' },
+  { id: 'file-transcribe', label: '檔案逐字稿', icon: 'upload_file' },
   { id: 'history', label: '歷史記錄', icon: 'history' },
   { id: 'dictionary', label: '自定義詞典', icon: 'menu_book' },
   { id: 'settings', label: '系統設定', icon: 'settings' }

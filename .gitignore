@@ -11,7 +11,8 @@
 node_modules/
 out/
 dist/
-models/
+models/*
+!models/vad/
 *.ggml
 
 # Worktrees
@@ -19,3 +20,6 @@ models/
 
 # Local build artifacts
 Voicetypepro的resources/
+
+# npm tarballs (used as offline-install workaround for slow CDN; do not commit)
+*.tgz

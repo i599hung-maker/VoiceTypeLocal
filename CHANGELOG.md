@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased] - 2026-04-27 02:00
+
+### Added（新增）
+- 新增 **Live Transcribe 即時轉錄**：連續麥克風串流 → 近即時文字，使用 Silero VAD 偵測語音邊界、disjoint-window StreamingScheduler 批次送往 whisper server
+  - 語言提示選項：`auto` / `zh` / `en`（避免中文鎖定導致英文被幻覺為中文的問題）
+  - 停止時可選跑 Gemma LLM 修正再存入歷史
+  - 新增 Silero VAD 模型（ggml v5.1.2 + ONNX 雙後端）
+- 新增 resampler（PCM → 16 kHz WAV for whisper）
+- 新增測試：resampler、StreamingScheduler、Silero sanity check
+
+### Changed（變更）
+- `TranscriptionRecord` 新增 `kind` 欄位（`push-to-talk` | `live`）以區分來源
+- Sidebar 新增 Live Transcribe 入口
+
 ## [Unreleased] - 2026-04-24 15:40
 
 ### Added（新增）

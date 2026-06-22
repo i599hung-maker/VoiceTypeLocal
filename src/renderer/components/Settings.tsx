@@ -11,6 +11,7 @@ import type {
 } from '../../shared/types'
 import { WHISPER_MODELS } from '../../shared/whisper-models'
 import LocalModelPanel from './LocalModelPanel'
+import AlignmentModelPanel from './AlignmentModelPanel'
 
 type Tab = 'general' | 'asr' | 'llm' | 'models' | 'hotkey'
 
@@ -542,8 +543,19 @@ export default function Settings() {
           </div>
 
           <div className={settings.isLLMCorrectionEnabled ? '' : 'llm-disabled-overlay'}>
-            <div className="mb-6">
-              <LocalModelPanel />
+            <div className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-base text-slate-500 shrink-0">model_training</span>
+                <p className="text-sm text-slate-700">
+                  本地 LLM 模型管理已移至「模型管理」分頁
+                </p>
+              </div>
+              <button
+                onClick={() => setTab('models')}
+                className="shrink-0 px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 text-slate-700 hover:bg-white cursor-pointer"
+              >
+                前往模型管理
+              </button>
             </div>
 
             {/* Feature Toggles Grid */}
@@ -747,11 +759,15 @@ export default function Settings() {
       )}
 
       {tab === 'models' && (
-        <div className="space-y-6">
+        <div className="space-y-8">
+          <section className="space-y-3">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">語音辨識模型</h3>
+              <p className="text-xs text-slate-500">用於即時錄音轉文字與檔案轉錄。</p>
+            </div>
           <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-4">
               <div>
-                <h3 className="text-slate-900 text-lg font-bold">Whisper 模型</h3>
                 <p className="text-xs text-slate-500 break-all">
                   目錄：{modelStatus?.modelDirectory ?? '(讀取中...)'}
                 </p>
@@ -842,6 +858,23 @@ export default function Settings() {
               })}
             </div>
           </div>
+          </section>
+
+          <section className="space-y-3">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">LLM 修正模型</h3>
+              <p className="text-xs text-slate-500">用於文字修正、加標點、移除贅字（可在「LLM 修正」分頁啟用 / 停用）。</p>
+            </div>
+            <LocalModelPanel />
+          </section>
+
+          <section className="space-y-3">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">檔案轉錄模型</h3>
+              <p className="text-xs text-slate-500">為檔案轉錄提供精準時間戳對齊（沒下載則使用 Whisper 的預估時間）。</p>
+            </div>
+            <AlignmentModelPanel />
+          </section>
         </div>
       )}
 

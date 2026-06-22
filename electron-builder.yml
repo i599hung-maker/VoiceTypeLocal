@@ -25,6 +25,7 @@ asarUnpack:
   - node_modules/@node-llama-cpp/**
   - node_modules/whisper-node/**
   - node_modules/ffmpeg-static/**
+  - node_modules/onnxruntime-node/**
 extraResources:
   - from: models/
     to: models/
@@ -36,5 +37,13 @@ extraResources:
       - "**/*"
   - from: vendor/sox-darwin-arm64/
     to: sox/
+    filter:
+      - "**/*"
+  - from: vendor/deepfilternet-darwin-arm64/
+    to: deepfilter/
+    filter:
+      - "**/*"
+  - from: vendor/whisper-darwin-arm64/
+    to: whisper-bin/
     filter:
       - "**/*"

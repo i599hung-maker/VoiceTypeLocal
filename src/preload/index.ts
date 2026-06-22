@@ -5,13 +5,21 @@ import type {
   FileTranscribeOptions,
   FileTranscribePickResult,
   FileTranscribeProgress,
+  FileTranscribeQueueStatus,
   FileTranscribeStartResult,
+  FileTranscribeOutputFormat,
   FileTranscriptionRecord,
+  LiveTranscribeStartOptions,
+  LiveTranscribeStatus,
+  LiveTranscribeStopOptions,
+  LiveTranscriptUpdate,
+  QueuedFileItem,
   ComputeDiagnostics,
   WhisperModelName,
   WhisperModelProgress,
   WhisperModelStatus,
-  LocalLLMStatus
+  LocalLLMStatus,
+  AlignmentModelStatus
 } from '../shared/types'
 
 const api = {
@@ -39,6 +47,29 @@ const api = {
   stopRecording: () => ipcRenderer.invoke(IPC.STOP_RECORDING),
   cancelRecording: () => ipcRenderer.invoke(IPC.CANCEL_RECORDING),
 
+  // Live transcription (continuous mic → near-real-time text)
+  startLiveTranscribe: (options?: LiveTranscribeStartOptions): Promise<{ ok?: true; error?: string }> =>
+    ipcRenderer.invoke(IPC.START_LIVE_TRANSCRIBE, options ?? {}),
+  stopLiveTranscribe: (options: LiveTranscribeStopOptions): Promise<{ ok?: true; error?: string; recordId?: string }> =>
+    ipcRenderer.invoke(IPC.STOP_LIVE_TRANSCRIBE, options),
+  cancelLiveTranscribe: (): Promise<{ ok?: true; error?: string }> =>
+    ipcRenderer.invoke(IPC.CANCEL_LIVE_TRANSCRIBE),
+  onLiveTranscribeStatus: (callback: (status: LiveTranscribeStatus) => void) => {
+    const listener = (_event: unknown, status: LiveTranscribeStatus) => callback(status)
+    ipcRenderer.on(IPC.LIVE_TRANSCRIBE_STATUS, listener)
+    return () => ipcRenderer.removeListener(IPC.LIVE_TRANSCRIBE_STATUS, listener)
+  },
+  onLiveTranscriptUpdate: (callback: (update: LiveTranscriptUpdate) => void) => {
+    const listener = (_event: unknown, update: LiveTranscriptUpdate) => callback(update)
+    ipcRenderer.on(IPC.LIVE_TRANSCRIPT_UPDATE, listener)
+    return () => ipcRenderer.removeListener(IPC.LIVE_TRANSCRIPT_UPDATE, listener)
+  },
+  onLiveTranscribeError: (callback: (error: string) => void) => {
+    const listener = (_event: unknown, error: string) => callback(error)
+    ipcRenderer.on(IPC.LIVE_TRANSCRIBE_ERROR, listener)
+    return () => ipcRenderer.removeListener(IPC.LIVE_TRANSCRIBE_ERROR, listener)
+  },
+
   // Whisper model
   getModelStatus: (): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_STATUS),
   downloadModel: (model: WhisperModelName): Promise<WhisperModelStatus> => ipcRenderer.invoke(IPC.MODEL_DOWNLOAD, model),
@@ -50,6 +81,12 @@ const api = {
   cancelLocalLLMDownload: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_CANCEL_DOWNLOAD),
   deleteLocalLLM: (): Promise<LocalLLMStatus> => ipcRenderer.invoke(IPC.LOCAL_LLM_DELETE),
   getComputeDiagnostics: (): Promise<ComputeDiagnostics> => ipcRenderer.invoke(IPC.COMPUTE_DIAGNOSTICS),
+
+  // Alignment model (wav2vec2-CTC for forced alignment)
+  getAlignmentModelStatus: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_STATUS),
+  downloadAlignmentModel: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_DOWNLOAD),
+  cancelAlignmentModelDownload: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_CANCEL_DOWNLOAD),
+  deleteAlignmentModel: (): Promise<AlignmentModelStatus> => ipcRenderer.invoke(IPC.ALIGNMENT_MODEL_DELETE),
 
   // File transcription
   pickFileToTranscribe: (): Promise<FileTranscribePickResult | null> =>
@@ -65,6 +102,8 @@ const api = {
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_ACTIVE),
   applyLLMCorrection: (recordId: string): Promise<FileTranscribeStartResult> =>
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_APPLY_LLM, recordId),
+  getFileTranscriptionAudio: (audioFileName: string): Promise<ArrayBuffer> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_GET_AUDIO, audioFileName),
   listFileTranscriptions: (): Promise<FileTranscriptionRecord[]> =>
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_LIST),
   getFileTranscription: (id: string): Promise<FileTranscriptionRecord | null> =>
@@ -75,13 +114,42 @@ const api = {
     ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_CLEAR),
   exportFileTranscription: (
     record: FileTranscriptionRecord,
-    format: 'txt' | 'srt' | 'md'
+    format: 'txt' | 'srt' | 'md',
+    mode: FileTranscribeOutputFormat
   ): Promise<{ path: string } | null> =>
-    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT, record, format),
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT, record, format, mode),
+  exportFileTranscriptionsBatch: (
+    records: FileTranscriptionRecord[],
+    format: 'txt' | 'srt' | 'md',
+    mode: FileTranscribeOutputFormat
+  ): Promise<{ dir: string; total: number; written: number; failed: number } | null> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_EXPORT_BATCH, records, format, mode),
   onFileTranscribeProgress: (callback: (progress: FileTranscribeProgress) => void) => {
     const listener = (_event: unknown, progress: FileTranscribeProgress) => callback(progress)
     ipcRenderer.on(IPC.FILE_TRANSCRIBE_PROGRESS, listener)
     return () => ipcRenderer.removeListener(IPC.FILE_TRANSCRIBE_PROGRESS, listener)
+  },
+
+  // Multi-file queue
+  pickMultipleFiles: (): Promise<FileTranscribePickResult[]> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_PICK_MULTI),
+  enqueueMultiFileTranscription: (
+    files: Array<{ path: string; fileName: string; sizeBytes: number }>,
+    options: FileTranscribeOptions
+  ): Promise<{ items: QueuedFileItem[] }> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_ENQUEUE_MULTI, files, options),
+  getFileTranscribeQueueStatus: (): Promise<FileTranscribeQueueStatus> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_STATUS),
+  removeFromFileTranscribeQueue: (queueId: string): Promise<{ removed: boolean }> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_REMOVE, queueId),
+  clearFileTranscribeQueue: (): Promise<FileTranscribeQueueStatus> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_CLEAR),
+  reorderFileTranscribeQueue: (queueIds: string[]): Promise<FileTranscribeQueueStatus> =>
+    ipcRenderer.invoke(IPC.FILE_TRANSCRIBE_QUEUE_REORDER, queueIds),
+  onFileTranscribeQueueChanged: (callback: (status: FileTranscribeQueueStatus) => void) => {
+    const listener = (_event: unknown, status: FileTranscribeQueueStatus) => callback(status)
+    ipcRenderer.on(IPC.FILE_TRANSCRIBE_QUEUE_CHANGED, listener)
+    return () => ipcRenderer.removeListener(IPC.FILE_TRANSCRIBE_QUEUE_CHANGED, listener)
   },
 
   // App
@@ -117,6 +185,11 @@ const api = {
     const listener = (_event: unknown, status: LocalLLMStatus) => callback(status)
     ipcRenderer.on(IPC.LOCAL_LLM_PROGRESS, listener)
     return () => ipcRenderer.removeListener(IPC.LOCAL_LLM_PROGRESS, listener)
+  },
+  onAlignmentModelProgress: (callback: (status: AlignmentModelStatus) => void) => {
+    const listener = (_event: unknown, status: AlignmentModelStatus) => callback(status)
+    ipcRenderer.on(IPC.ALIGNMENT_MODEL_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(IPC.ALIGNMENT_MODEL_PROGRESS, listener)
   },
   onAudioLevel: (callback: (level: number) => void) => {
     const listener = (_event: unknown, level: number) => callback(level)

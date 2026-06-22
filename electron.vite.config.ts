@@ -6,6 +6,10 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          'alignment-worker': resolve('src/main/transcription/alignment-worker.ts'),
+        },
         output: {
           format: 'cjs',
           entryFileNames: '[name].cjs'

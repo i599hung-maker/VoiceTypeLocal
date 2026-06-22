@@ -284,21 +284,69 @@ export class WhisperManager {
     //        video-editor subtitles (each subtitle ~1 line).
     // -sow : split on word boundaries rather than token boundaries so CJK /
     //        Latin punctuation-aware splits look natural.
+    // -sns : suppress non-speech tokens — reduces phrase-substitution
+    //        hallucinations (e.g. "明鏡與點點欄目", "字幕志願者") on
+    //        low-confidence segments.
+    // -mc 0: --max-context 0. Store zero text-context tokens, which means
+    //        the previous segment's transcribed text is NOT fed as initial
+    //        prompt to the next segment. This breaks the dominant
+    //        cross-segment decoder-loop propagation mechanism: without it,
+    //        one bad segment ("在這裡面上的設計") gets fed to the next
+    //        segment as a prompt, biasing it toward the same output,
+    //        producing 30+ identical hallucinated segments on noisy/echo
+    //        audio. Functional equivalent of --no-context (which is absent
+    //        from this vendored whisper.cpp build). Trade-off: lose
+    //        LM-style coherence across segment boundaries (anaphora, topic
+    //        continuation). Acceptable because output is verbatim
+    //        transcription, paragraphs are timestamp-grouped, and
+    //        per-paragraph LLM correction recovers most coherence
+    //        downstream.
+    // -tpi 0.2 / -et 2.4: explicit values matching whisper.cpp defaults
+    //        for temperature-fallback (--temperature-inc) and entropy
+    //        threshold (--entropy-thold). Made explicit so future
+    //        whisper.cpp updates don't silently change in-engine fallback
+    //        behavior — these enable a higher-temperature retry when the
+    //        decoder produces low-entropy (repetitive) output.
+    // --vad: feed the silero VAD model so silence/music regions are
+    //        skipped before they reach the decoder. Without this, Whisper
+    //        repeatedly enters decoder loops on long silent stretches
+    //        (the "我還想說" repetition / YouTube-subtitle phrase substitution).
+    //        Historical caveat: whisper.cpp had a VAD timestamp-remap bug
+    //        in older builds (segments after the first VAD region were
+    //        reported in compressed time). If timestamp drift recurs,
+    //        revisit this branch and consider gating VAD behind a setting.
     const args = [
       '-m', modelPath,
       '-f', wavPath,
       '-l', 'zh',
       '-ml', '40',
       '-sow',
+      '-sns',
+      '-mc', '0',
+      '-tpi', '0.2',
+      '-et', '2.4',
       '-oj',
       '-of', outStem
     ]
+
+    const vadModelPath = this.resolveVadModelPath()
+    if (vadModelPath) {
+      args.push('--vad', '--vad-model', vadModelPath)
+    } else {
+      console.warn('VoiceTypeLocal: silero VAD model not found, running without --vad (expect more hallucinations on silent regions)')
+    }
+
     if (whisperComputeType === 'cpu') {
       return ['-ng', ...args]
     }
     return args
   }
 
+  /**
+   * Try the modern (vendored) whisper-cli first; if it isn't available
+   * (e.g. unsupported platform) or fails, fall back to the legacy `main`
+   * binary bundled with whisper-node.
+   */
   private async runMainCliWithFallback(
     modelPath: string,
     wavPath: string,
@@ -306,6 +354,23 @@ export class WhisperManager {
     requestedComputeType: WhisperComputeType,
     signal?: AbortSignal
   ): Promise<void> {
+    const modernBinary = this.resolveModernWhisperCliBinary()
+
+    if (modernBinary) {
+      try {
+        await this.runMainCli(
+          modernBinary,
+          this.buildMainCliArgs(modelPath, wavPath, outStem, requestedComputeType),
+          signal
+        )
+        return
+      } catch (error) {
+        if (signal?.aborted) throw error
+        console.warn('VoiceTypeLocal: modern whisper-cli failed, falling back to legacy:', error)
+        // fall through to legacy path
+      }
+    }
+
     const primaryBinary = this.resolveWhisperMainBinary(requestedComputeType)
 
     try {
@@ -330,6 +395,26 @@ export class WhisperManager {
         signal
       )
     }
+  }
+
+  private resolveModernWhisperCliBinary(): string | null {
+    const ext = process.platform === 'win32' ? '.exe' : ''
+    const dirName =
+      process.platform === 'darwin' ? 'whisper-darwin-arm64'
+      : process.platform === 'win32' ? 'whisper-win32'
+      : 'whisper-linux-x64'
+    const ctx = this.getBinaryPathContext()
+    const candidates = [
+      ...getBinaryPathCandidates(`whisper-bin/whisper-cli${ext}`, ctx),
+      ...getBinaryPathCandidates(`vendor/${dirName}/whisper-cli${ext}`, ctx)
+    ]
+    return candidates.find(p => existsSync(p)) ?? null
+  }
+
+  private resolveVadModelPath(): string | null {
+    const ctx = this.getBinaryPathContext()
+    const candidates = getBinaryPathCandidates('models/vad/ggml-silero-v5.1.2.bin', ctx)
+    return candidates.find(p => existsSync(p)) ?? null
   }
 
   private runMainCli(binaryPath: string, args: string[], signal?: AbortSignal): Promise<void> {

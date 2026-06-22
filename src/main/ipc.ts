@@ -1,24 +1,38 @@
 import { ipcMain, BrowserWindow, app, dialog, shell, systemPreferences } from 'electron'
 import { writeFile } from 'fs/promises'
 import { statSync } from 'fs'
-import { basename, extname } from 'path'
+import { basename, extname, join } from 'path'
 import { IPC, LOCAL_LLM_MODEL_ID } from '../shared/types'
 import type {
   DictionaryEntry,
   AppSettingsData,
   FileTranscribeOptions,
   FileTranscribePickResult,
+  FileTranscribeQueueStatus,
+  FileTranscribeOutputFormat,
   FileTranscriptionRecord,
+  LiveTranscribeLanguage,
+  LiveTranscribeStartOptions,
+  LiveTranscribeStatus,
+  LiveTranscribeStopOptions,
+  LiveTranscriptSegment,
+  LiveTranscriptUpdate,
+  QueuedFileItem,
   WhisperModelName,
   WhisperModelProgress,
   WhisperModelStatus,
   StageTiming
 } from '../shared/types'
+import { renderTranscriptText, renderTranscriptMarkdown } from '../shared/transcript-render'
+import { dedupeFileNames } from './export-filenames'
 import { StoreManager } from './store'
 import { AudioRecorder } from './audio/recorder'
 import { WhisperManager } from './transcription/whisper'
 import { WhisperServerManager } from './transcription/whisper-server'
+import { VadDrivenScheduler } from './transcription/vad-streaming'
+import { SileroVAD, resolveSileroVadModelPath } from './transcription/silero-vad'
 import { FileTranscriptionManager } from './transcription/file-transcription'
+import { ForcedAlignerManager } from './transcription/forced-aligner'
 import { correctTranscriptionLocal, onLocalModelFileChanged } from './llm/local-llm'
 import {
   getLocalLLMStatus,
@@ -55,9 +69,50 @@ export function registerIpcHandlers(
   let recorder: AudioRecorder | null = null
   let isRecording = false
 
+  // Live-transcription session state (continuous mic mode). Hoisted up here
+  // so push-to-talk handlers below can guard against concurrent use.
+  interface LiveSession {
+    recorder: AudioRecorder
+    scheduler: VadDrivenScheduler
+    vad: SileroVAD
+    segments: LiveTranscriptSegment[]
+    durationSec: number
+    startedAt: number
+    cancelled: boolean
+    /** Language picked at start; drives the LLM-applicability gate at stop. */
+    language: LiveTranscribeLanguage
+  }
+  let liveSession: LiveSession | null = null
+
+  /**
+   * Decide whether to run Gemma over a live-mode transcript. The Gemma
+   * correction prompt is tuned for Mandarin and tends to hallucinate /
+   * translate when fed predominantly non-Chinese text — observed in v1 with
+   * an English session that picked up two stray Chinese hallucinations from
+   * silent windows, which the old "any CJK char triggers LLM" gate let
+   * through and Gemma "corrected" into a Pinkoi-style shopping ad. Hence:
+   *
+   *   - 'zh' explicit  → always run (user intent is clearly Chinese)
+   *   - 'en' explicit  → never run (LLM has nothing useful to add)
+   *   - 'auto'         → only run when ≥60% of non-whitespace chars are CJK
+   */
+  const shouldRunLiveLLM = (rawText: string, language: LiveTranscribeLanguage): boolean => {
+    if (!rawText) return false
+    if (language === 'en') return false
+    if (language === 'zh') return true
+    const compact = rawText.replace(/\s+/g, '')
+    if (compact.length === 0) return false
+    const cjkMatches = compact.match(/[一-鿿㐀-䶿]/g)
+    const cjkRatio = (cjkMatches?.length ?? 0) / compact.length
+    return cjkRatio >= 0.6
+  }
+
+  const forcedAligner = new ForcedAlignerManager()
+
   const fileTranscriptionManager = new FileTranscriptionManager(
     store,
     whisperManager,
+    forcedAligner,
     getMainWindow
   )
 
@@ -160,6 +215,7 @@ export function registerIpcHandlers(
 
   const startRecordingInternal = async (): Promise<RecordingResult> => {
     if (isRecording) return { error: 'Already recording' }
+    if (liveSession) return { error: '即時逐字稿進行中，無法啟動快捷鍵錄音。' }
     const win = getMainWindow()
     isRecording = true
 
@@ -273,6 +329,239 @@ export function registerIpcHandlers(
 
   ipcMain.handle(IPC.CANCEL_RECORDING, cancelRecordingInternal)
 
+  // --- Live transcription (continuous mic → near-real-time text) ---
+  const emitLiveStatus = (status: LiveTranscribeStatus): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.LIVE_TRANSCRIBE_STATUS, status)
+      }
+    }
+  }
+
+  const emitLiveTranscriptUpdate = (update: LiveTranscriptUpdate): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.LIVE_TRANSCRIPT_UPDATE, update)
+      }
+    }
+  }
+
+  const emitLiveError = (message: string): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.LIVE_TRANSCRIBE_ERROR, message)
+      }
+    }
+  }
+
+  ipcMain.handle(IPC.START_LIVE_TRANSCRIBE, async (_event, options?: LiveTranscribeStartOptions) => {
+    if (isRecording) {
+      return { error: '已有錄音進行中，請先停止後再啟動即時逐字稿。' }
+    }
+    if (liveSession) {
+      return { error: '即時逐字稿已在進行中。' }
+    }
+
+    emitLiveStatus('preparing')
+
+    try {
+      await ensureMicrophoneAccess()
+
+      const settings = store.getSettings()
+      if (!settings.useWhisperServer) {
+        throw new Error('即時逐字稿目前需啟用 Whisper Server（設定 → 進階）。CLI 模式每段冷啟太慢，無法跟上即時轉錄。')
+      }
+
+      const modelPath = whisperManager.requireModelPath(
+        settings.customModelFolder || undefined,
+        settings.whisperModel
+      )
+      const language = options?.language ?? 'auto'
+
+      // SoX captures at 48kHz on macOS, 16kHz elsewhere — matches
+      // AudioRecorder.resolveCaptureSampleRate. We need this up-front so
+      // the VAD scheduler's resampler can be configured before the first
+      // chunk arrives.
+      const inputSampleRateHz = process.platform === 'darwin' ? 48_000 : 16_000
+
+      // Load Silero VAD up-front so a missing model fails fast (before SoX
+      // and the user sees "啟動中" forever).
+      const vad = new SileroVAD()
+      await vad.load(resolveSileroVadModelPath())
+
+      const session: LiveSession = {
+        recorder: new AudioRecorder(),
+        scheduler: null as unknown as VadDrivenScheduler,
+        vad,
+        segments: [],
+        durationSec: 0,
+        startedAt: Date.now(),
+        cancelled: false,
+        language
+      }
+
+      session.scheduler = new VadDrivenScheduler({
+        inputSampleRateHz,
+        buildWav: (samples, rate) => whisperManager.toWhisperWav(samples, rate),
+        transcribe: async (wavBuffer) => {
+          // Re-read settings each call so user toggles take effect mid-session.
+          // Note: suppressHallucinations was tried as a form-field but the
+          // bundled whisper.cpp server build appears to swallow unknown
+          // fields and return empty text rather than ignoring them, which
+          // silently broke transcription. Disabled until verified.
+          return whisperServerManager.transcribe(wavBuffer, modelPath, store.getSettings(), { language })
+        },
+        onSegment: (segment) => {
+          if (session.cancelled) return
+          session.segments.push(segment)
+          session.durationSec = Math.max(session.durationSec, segment.endSec)
+          emitLiveTranscriptUpdate({
+            segments: session.segments.slice(),
+            durationSec: session.durationSec,
+            isFinal: false
+          })
+        },
+        onError: (err) => {
+          console.error('VoiceTypePro: live utterance transcribe failed:', err)
+          emitLiveError(err.message)
+          // Keep session running — single utterance failure shouldn't kill the session.
+        }
+      }, vad)
+
+      session.recorder.onAudioLevel = (level: number) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) {
+            win.webContents.send(IPC.AUDIO_LEVEL, level)
+          }
+        }
+      }
+
+      session.recorder.onPcmChunk = (chunk, sampleRateHz) => {
+        if (session.cancelled) return
+        if (sampleRateHz !== inputSampleRateHz) {
+          console.warn(`VoiceTypePro: live VAD expected ${inputSampleRateHz}Hz but got ${sampleRateHz}Hz`)
+        }
+        session.scheduler.accept(chunk)
+      }
+
+      liveSession = session
+      await session.recorder.startRecording()
+
+      // Start may have been cancelled while waiting for SoX
+      if (liveSession !== session) {
+        try { await session.recorder.stopRecording() } catch { /* ignore */ }
+        try { await session.vad.dispose() } catch { /* ignore */ }
+        return { error: 'Cancelled' }
+      }
+
+      emitLiveStatus('recording')
+      return { ok: true }
+    } catch (error) {
+      // If VAD loaded but downstream failed, free its ONNX session.
+      if (liveSession?.vad) {
+        try { await liveSession.vad.dispose() } catch { /* ignore */ }
+      }
+      liveSession = null
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('VoiceTypePro: start live transcribe failed:', error)
+      emitLiveError(message)
+      emitLiveStatus('idle')
+      return { error: message }
+    }
+  })
+
+  ipcMain.handle(IPC.STOP_LIVE_TRANSCRIBE, async (_event, options: LiveTranscribeStopOptions) => {
+    if (!liveSession) return { error: '即時逐字稿尚未啟動。' }
+    const session = liveSession
+    liveSession = null
+    emitLiveStatus('finalizing')
+
+    try {
+      // Stop SoX first; recorder.stopRecording() returns concatenated samples.
+      // We discard the scheduler's leftover audio if the recorder hasn't given
+      // it to us yet — the recorder's chunk pump fires synchronously on
+      // stream 'data' events, so by the time stopRecording resolves the
+      // scheduler has all chunks and just needs to drain in-flight windows.
+      const recorderStopPromise = session.recorder.stopRecording().catch(err => {
+        console.error('VoiceTypePro: live recorder stop failed:', err)
+        return null
+      })
+
+      // Drain the scheduler — waits for the in-flight window plus a final
+      // partial flush of any leftover audio.
+      await session.scheduler.stop()
+
+      const recorderResult = await recorderStopPromise
+
+      const rawText = session.segments.map(s => s.text).join(' ').trim()
+
+      let correctedText = rawText
+      let llmApplied = false
+      const userRequestedLLM = options?.runLLM === true
+      if (userRequestedLLM && shouldRunLiveLLM(rawText, session.language)) {
+        try {
+          correctedText = await correctTranscriptionLocal(rawText, store.getSettings(), store.getDictionary())
+          llmApplied = true
+        } catch (err) {
+          console.error('VoiceTypePro: live LLM correction failed:', err)
+        }
+      }
+
+      let recordId: string | undefined
+      if (rawText && recorderResult) {
+        const settings = store.getSettings()
+        const wavBuffer = whisperManager.float32ToWav(recorderResult.samples, recorderResult.sampleRateHz)
+        const modelLabel = `${settings.whisperModel}-${settings.whisperComputeType}-server-live`
+        const llmModelUsed = llmApplied ? LOCAL_LLM_MODEL_ID : null
+        const record = await store.addHistory(
+          rawText,
+          correctedText,
+          recorderResult.durationSeconds,
+          wavBuffer,
+          modelLabel,
+          undefined,
+          llmModelUsed,
+          'live'
+        )
+        recordId = record.id
+      }
+
+      emitLiveTranscriptUpdate({
+        segments: session.segments.slice(),
+        durationSec: recorderResult?.durationSeconds ?? session.durationSec,
+        isFinal: true,
+        correctedText,
+        llmApplied,
+        llmRequested: userRequestedLLM,
+        recordId
+      })
+      emitLiveStatus('idle')
+
+      try { await session.vad.dispose() } catch { /* ignore */ }
+
+      return { ok: true, recordId }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('VoiceTypePro: stop live transcribe failed:', error)
+      emitLiveError(message)
+      emitLiveStatus('idle')
+      try { await session.vad.dispose() } catch { /* ignore */ }
+      return { error: message }
+    }
+  })
+
+  ipcMain.handle(IPC.CANCEL_LIVE_TRANSCRIBE, async () => {
+    if (!liveSession) return { error: '即時逐字稿尚未啟動。' }
+    const session = liveSession
+    liveSession = null
+    session.cancelled = true
+    try { await session.recorder.stopRecording() } catch { /* ignore */ }
+    try { await session.scheduler.stop() } catch { /* ignore */ }
+    try { await session.vad.dispose() } catch { /* ignore */ }
+    emitLiveStatus('idle')
+    return { ok: true }
+  })
+
   // --- Model ---
   ipcMain.handle(IPC.MODEL_STATUS, () => buildModelStatus())
 
@@ -301,6 +590,28 @@ export function registerIpcHandlers(
     return buildModelStatus()
   })
 
+  // --- Alignment model (wav2vec2-CTC for forced alignment) ---
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_STATUS, () => forcedAligner.getStatus())
+
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_DOWNLOAD, async () => {
+    return forcedAligner.download(status => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(IPC.ALIGNMENT_MODEL_PROGRESS, status)
+      }
+    })
+  })
+
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_CANCEL_DOWNLOAD, () => {
+    forcedAligner.cancelDownload()
+    return forcedAligner.getStatus()
+  })
+
+  ipcMain.handle(IPC.ALIGNMENT_MODEL_DELETE, () => {
+    forcedAligner.delete()
+    return forcedAligner.getStatus()
+  })
+
   // --- Local LLM (Gemma 4 E4B) ---
   ipcMain.handle(IPC.LOCAL_LLM_STATUS, () => getLocalLLMStatus())
 
@@ -326,7 +637,7 @@ export function registerIpcHandlers(
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined as unknown as BrowserWindow, {
       title: '選擇音訊或影片檔',
-      properties: ['openFile'],
+      properties: ['openFile', 'multiSelections'],
       filters: [
         {
           name: '音訊/影片',
@@ -346,6 +657,30 @@ export function registerIpcHandlers(
       fileName: basename(filePath),
       sizeBytes
     }
+  })
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_PICK_MULTI, async (): Promise<FileTranscribePickResult[]> => {
+    const win = getMainWindow()
+    const result = await dialog.showOpenDialog(win ?? undefined as unknown as BrowserWindow, {
+      title: '選擇一個或多個音訊/影片檔',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: '音訊/影片',
+          extensions: [
+            'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma',
+            'mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', '3gp'
+          ]
+        },
+        { name: '所有檔案', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || result.filePaths.length === 0) return []
+    return result.filePaths.map(fp => ({
+      path: fp,
+      fileName: basename(fp),
+      sizeBytes: statSync(fp).size
+    }))
   })
 
   ipcMain.handle(
@@ -370,6 +705,11 @@ export function registerIpcHandlers(
     return { jobId }
   })
 
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_GET_AUDIO, async (_event, audioFileName: string) => {
+    const data = await store.readFileTranscriptionAudio(audioFileName)
+    return data.buffer
+  })
+
   ipcMain.handle(IPC.FILE_TRANSCRIBE_LIST, () => store.getFileTranscriptions())
   ipcMain.handle(IPC.FILE_TRANSCRIBE_GET, (_event, id: string) => store.getFileTranscription(id))
   ipcMain.handle(IPC.FILE_TRANSCRIBE_DELETE, (_event, id: string) => {
@@ -386,7 +726,8 @@ export function registerIpcHandlers(
     async (
       _event,
       record: FileTranscriptionRecord,
-      format: 'txt' | 'srt' | 'md'
+      format: 'txt' | 'srt' | 'md',
+      mode: FileTranscribeOutputFormat
     ): Promise<{ path: string } | null> => {
       const win = getMainWindow()
       const defaultName = buildExportFileName(record.sourceFileName, format)
@@ -396,9 +737,79 @@ export function registerIpcHandlers(
         filters: [{ name: format.toUpperCase(), extensions: [format] }]
       })
       if (result.canceled || !result.filePath) return null
-      const content = renderExportContent(record, format)
+      const content = renderExportContent(record, format, mode)
       await writeFile(result.filePath, content, 'utf8')
       return { path: result.filePath }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_EXPORT_BATCH,
+    async (
+      _event,
+      records: FileTranscriptionRecord[],
+      format: 'txt' | 'srt' | 'md',
+      mode: FileTranscribeOutputFormat
+    ): Promise<{ dir: string; total: number; written: number; failed: number } | null> => {
+      if (records.length === 0) return null
+      const win = getMainWindow()
+      const result = await dialog.showOpenDialog(win ?? undefined as unknown as BrowserWindow, {
+        title: '選擇匯出資料夾',
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (result.canceled || result.filePaths.length === 0) return null
+      const dir = result.filePaths[0]
+      const names = dedupeFileNames(records.map(r => buildExportFileName(r.sourceFileName, format)))
+      let written = 0
+      let failed = 0
+      for (let i = 0; i < records.length; i++) {
+        try {
+          const content = renderExportContent(records[i], format, mode)
+          await writeFile(join(dir, names[i]), content, 'utf8')
+          written++
+        } catch {
+          failed++
+        }
+      }
+      return { dir, total: records.length, written, failed }
+    }
+  )
+
+  // --- Multi-file queue ---
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_ENQUEUE_MULTI,
+    (
+      _event,
+      files: Array<{ path: string; fileName: string; sizeBytes: number }>,
+      transcribeOptions: FileTranscribeOptions
+    ): { items: QueuedFileItem[] } => {
+      const items = fileTranscriptionManager.enqueueMulti(files, transcribeOptions)
+      return { items }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_QUEUE_STATUS,
+    (): FileTranscribeQueueStatus => fileTranscriptionManager.getQueueStatus()
+  )
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_QUEUE_REMOVE,
+    (_event, queueId: string): { removed: boolean } => ({
+      removed: fileTranscriptionManager.removeFromQueue(queueId)
+    })
+  )
+
+  ipcMain.handle(IPC.FILE_TRANSCRIBE_QUEUE_CLEAR, () => {
+    fileTranscriptionManager.clearQueue()
+    return fileTranscriptionManager.getQueueStatus()
+  })
+
+  ipcMain.handle(
+    IPC.FILE_TRANSCRIBE_QUEUE_REORDER,
+    (_event, queueIds: string[]) => {
+      fileTranscriptionManager.reorderQueue(queueIds)
+      return fileTranscriptionManager.getQueueStatus()
     }
   )
 
@@ -525,23 +936,14 @@ function buildExportFileName(sourceFileName: string, format: 'txt' | 'srt' | 'md
   return `${stem}.${format}`
 }
 
-function renderExportContent(record: FileTranscriptionRecord, format: 'txt' | 'srt' | 'md'): string {
+function renderExportContent(
+  record: FileTranscriptionRecord,
+  format: 'txt' | 'srt' | 'md',
+  mode: FileTranscribeOutputFormat
+): string {
   if (format === 'srt') return renderSrt(record)
-  if (format === 'md') return renderMarkdown(record)
-  return renderPlainText(record)
-}
-
-function renderPlainText(record: FileTranscriptionRecord): string {
-  return record.paragraphs.map(p => p.text).join('\n\n').trim() + '\n'
-}
-
-function renderMarkdown(record: FileTranscriptionRecord): string {
-  const header = `# ${record.sourceFileName}\n\n`
-  const meta = `> ${formatClock(record.durationSeconds * 1000)}　·　${new Date(record.createdAt).toLocaleString('zh-TW')}\n\n`
-  const body = record.paragraphs
-    .map(p => `**[${formatClock(p.startMs)}]**\n\n${p.text}`)
-    .join('\n\n')
-  return header + meta + body + '\n'
+  if (format === 'md') return renderTranscriptMarkdown(record, mode)
+  return renderTranscriptText(record, mode) + '\n'
 }
 
 function renderSrt(record: FileTranscriptionRecord): string {
@@ -549,14 +951,6 @@ function renderSrt(record: FileTranscriptionRecord): string {
   return segments
     .map((seg, i) => `${i + 1}\n${formatSrtTime(seg.startMs)} --> ${formatSrtTime(seg.endMs)}\n${seg.text}\n`)
     .join('\n')
-}
-
-function formatClock(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000))
-  const h = Math.floor(totalSec / 3600)
-  const m = Math.floor((totalSec % 3600) / 60)
-  const s = totalSec % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
 function formatSrtTime(ms: number): string {
